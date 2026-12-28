@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.telephony.SmsManager
 import android.util.Log
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -19,20 +20,23 @@ data class SmsResult(val ok: Boolean, val error: String?, val parts: Int, val su
 class SmsSender(private val context: Context) {
 
     /**
-     * Sends [body] through the given subscription, or through the system default
-     * when [subscriptionId] is [Sims.AUTO_SUBSCRIPTION_ID]. Falls back to the
-     * default subscription if the chosen SIM has gone away.
+     * Sends [body] through the given [subscriptionId], or through the system
+     * default SIM when [subscriptionId] is [Sims.AUTO_SUBSCRIPTION_ID].
+     *
+     * When a specific SIM/eSIM subscription is pinned, it never silently falls
+     * back to a different SIM card, preventing messages queued for SIM 2 from
+     * accidentally leaving via SIM 1.
      */
     suspend fun send(phone: String, body: String, subscriptionId: Int = Sims.AUTO_SUBSCRIPTION_ID): SmsResult =
         suspendCancellableCoroutine { continuation ->
             if (body.isBlank()) {
-                continuation.resume(SmsResult(false, "mensagem vazia", 0, subscriptionId))
+                continuation.resume(SmsResult(false, "empty message", 0, subscriptionId))
                 return@suspendCancellableCoroutine
             }
 
             val manager = resolveManager(subscriptionId)
             if (manager == null) {
-                continuation.resume(SmsResult(false, "serviço de SMS indisponível", 0, subscriptionId))
+                continuation.resume(SmsResult(false, "SMS service or selected SIM unavailable", 0, subscriptionId))
                 return@suspendCancellableCoroutine
             }
 
@@ -73,46 +77,45 @@ class SmsSender(private val context: Context) {
                 registry.remove(requestId)
                 if (continuation.isActive) {
                     val reason = describeException(e)
-                    Log.w(TAG, "Falha ao enviar para $phone", e)
+                    Log.w(TAG, "Failed to send SMS to $phone", e)
                     continuation.resume(SmsResult(false, reason, parts.size, subscriptionId))
                 }
             }
         }
 
-    /**
-     * Resolves the SmsManager bound to the chosen SIM. If the subscription is no
-     * longer active (card removed, eSIM deactivated) it quietly falls back to
-     * the default rather than failing the message.
-     */
     private fun resolveManager(subscriptionId: Int): SmsManager? {
-        val fallback = try {
+        val defaultManager = try {
             context.getSystemService(SmsManager::class.java)
         } catch (e: Exception) {
             null
         }
 
-        if (subscriptionId == Sims.AUTO_SUBSCRIPTION_ID) return fallback
+        if (subscriptionId == Sims.AUTO_SUBSCRIPTION_ID) {
+            return defaultManager ?: try {
+                @Suppress("DEPRECATION")
+                SmsManager.getDefault()
+            } catch (e: Exception) {
+                null
+            }
+        }
 
-        // Android 12 made the instance method public; before that only the
-        // deprecated static one was available. Either way a dead SIM must not
-        // break the message, so fall back to the default manager.
         return try {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                fallback?.createForSubscriptionId(subscriptionId) ?: fallback
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                defaultManager?.createForSubscriptionId(subscriptionId)
             } else {
                 @Suppress("DEPRECATION")
-                SmsManager.getSmsManagerForSubscriptionId(subscriptionId) ?: fallback
+                SmsManager.getSmsManagerForSubscriptionId(subscriptionId)
             }
         } catch (e: Exception) {
-            Log.w(TAG, "subscrição $subscriptionId indisponível, a usar a predefinida", e)
-            fallback
+            Log.w(TAG, "Subscription $subscriptionId unavailable", e)
+            null
         }
     }
 
     private fun describeException(e: Exception): String = when (e) {
-        is SecurityException -> "sem permissão para enviar SMS"
-        is IllegalArgumentException -> "número ou subscrição inválidos"
-        else -> e.message ?: "falha ao enviar (${e.javaClass.simpleName})"
+        is SecurityException -> "missing SEND_SMS permission"
+        is IllegalArgumentException -> "invalid destination number or SIM subscription"
+        else -> e.message ?: "send failed (${e.javaClass.simpleName})"
     }
 
     private class Aggregation(private val total: Int, private val subscriptionId: Int) {
@@ -148,16 +151,16 @@ class SmsSender(private val context: Context) {
         }
 
         fun describe(resultCode: Int): String = when (resultCode) {
-            Activity.RESULT_OK -> "enviado"
-            1 -> "erro genérico do modem"
-            2 -> "sem serviço de rede"
-            3 -> "PDU inválido"
-            4 -> "rádio desligado"
-            5 -> "número ou conteúdo inválido"
-            6 -> "memória insuficiente"
-            8 -> "limite de SMS excedido"
-            12 -> "operação não permitida pelo sistema"
-            else -> "código do modem $resultCode"
+            Activity.RESULT_OK -> "sent"
+            1 -> "generic modem failure"
+            2 -> "radio off / no network service"
+            3 -> "null PDU"
+            4 -> "no cellular service"
+            5 -> "invalid destination or content"
+            6 -> "modem memory full"
+            8 -> "SMS limit exceeded"
+            12 -> "operation blocked by OS"
+            else -> "modem error code $resultCode"
         }
     }
 }

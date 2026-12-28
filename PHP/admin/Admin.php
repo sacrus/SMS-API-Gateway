@@ -133,6 +133,28 @@ final class Admin
         return is_string($secret) && $secret !== '' ? $secret : null;
     }
 
+    /**
+     * Guarda na sessão, para uma única visualização, o resumo das chaves de instalação.
+     *
+     * @param array{db_key:string, api_key:string, fingerprint:string, summary:string} $payload
+     */
+    public static function showKeysOnce(array $payload): void
+    {
+        $_SESSION['one_time_keys'] = $payload;
+    }
+
+    /**
+     * Lê e apaga imediatamente da sessão o resumo de chaves revelado.
+     *
+     * @return array{db_key:string, api_key:string, fingerprint:string, summary:string}|null
+     */
+    public static function takeRevealedKeys(): ?array
+    {
+        $payload = $_SESSION['one_time_keys'] ?? null;
+        unset($_SESSION['one_time_keys']);
+        return is_array($payload) && !empty($payload['db_key']) ? $payload : null;
+    }
+
     public static function redirect(string $path): never
     {
         $base = self::baseUrl();
@@ -204,5 +226,10 @@ final class Admin
     public static function apiKey(): string
     {
         return (string) App::config()['api_key'];
+    }
+
+    public static function dbKey(): string
+    {
+        return (string) (App::config()['db_key'] ?? '');
     }
 }

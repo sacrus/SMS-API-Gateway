@@ -7,6 +7,7 @@ require_once __DIR__ . '/Admin.php';
 
 use SmsApi\Admin\Admin;
 use SmsApi\App;
+use SmsApi\Crypto;
 use SmsApi\SecurityCheck;
 
 Admin::start();
@@ -45,7 +46,10 @@ if (!in_array($tab, $allowedTabs, true)) {
 }
 
 $stats = $queue->stats();
-$devices = $db->all('SELECT * FROM devices ORDER BY last_seen_at IS NULL, last_seen_at DESC, id DESC');
+$devices = array_map(
+    static fn (array $row): array => App::decryptDevice($row),
+    $db->all('SELECT * FROM devices ORDER BY last_seen_at IS NULL, last_seen_at DESC, id DESC')
+);
 $onlineThreshold = time() - (int) App::setting('online_threshold', 300);
 $onlineCount = 0;
 foreach ($devices as $device) {
@@ -54,7 +58,12 @@ foreach ($devices as $device) {
     }
 }
 
-$recentQueue = $db->all('SELECT * FROM sms_queue ORDER BY id DESC LIMIT 40');
+$recentQueue = $queue->recent(40);
+$revealedKeys = $tab === 'definicoes' ? Admin::takeRevealedKeys() : null;
+if ($revealedKeys !== null && !headers_sent()) {
+    header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+    header('Pragma: no-cache');
+}
 
 // Registo da API: filtrável e exportável. Os filtros vêm do formulário e são
 // montados com parâmetros ligados — nunca concatenados no SQL.
@@ -215,6 +224,19 @@ $apiBaseUrl = rtrim((string) (App::config()['public_base_url'] ?? ''), '/') . '/
                         title="Esconde este aviso. Se a situação mudar, volta a aparecer.">Não voltar a lembrar-me</button>
             </form>
         </p>
+    <?php endif; ?>
+
+    <?php if (!empty(App::config()['app']['db_key_autogen_notice'])): ?>
+        <div class="alert warn">
+            <strong>Nova chave de encriptação AES-256 gerada automaticamente.</strong>
+            A base de dados foi atualizada para encriptação autenticada (<?= Admin::e(Crypto::activeCipher()) ?>) e foi gerada uma chave <code>db_key</code> no <code>config.php</code>.
+            Abra <a href="index.php?tab=definicoes#encriptacao-db"><strong>Definições &rarr; Encriptação da Base de Dados</strong></a> para descarregar e guardar o resumo de chaves num local seguro — sem essa chave não será possível desencriptar backups <code>.smsbak</code>.<br>
+            <form method="post" action="action.php" style="display:inline;margin-top:8px">
+                <input type="hidden" name="csrf" value="<?= Admin::csrfToken() ?>">
+                <input type="hidden" name="do" value="dismiss_db_key_notice">
+                <button class="link" type="submit">Já guardei a chave — esconder aviso</button>
+            </form>
+        </div>
     <?php endif; ?>
 
     <?php if ($flash !== null): ?>
@@ -996,6 +1018,109 @@ $apiBaseUrl = rtrim((string) (App::config()['public_base_url'] ?? ''), '/') . '/
         </div>
     <?php endif; ?>
 
+    <?php if ($tab === 'definicoes'): ?>
+        <div class="grid-2">
+            <section class="card" id="encriptacao-db">
+                <h2>Encriptação da Base de Dados (AES-256)</h2>
+                <p class="muted">
+                    Protege números de telefone, mensagens SMS, referências externas, notas de dispositivos e contactos de administradores em repouso no disco.
+                </p>
+
+                <table>
+                    <tbody>
+                    <tr>
+                        <td>Estado</td>
+                        <td><span class="pill sent">Ativa</span> <span class="muted">ao nível de campo</span></td>
+                    </tr>
+                    <tr>
+                        <td>Cifra autenticada</td>
+                        <td><code><?= Admin::e(Crypto::activeCipher()) ?></code> · <span class="muted">HKDF-SHA256</span></td>
+                    </tr>
+                    <tr>
+                        <td>Impressão digital (<code>db_key</code>)</td>
+                        <td><code><?= Admin::e(App::crypto()->fingerprint()) ?></code></td>
+                    </tr>
+                    </tbody>
+                </table>
+
+                <?php if ($revealedKeys !== null): ?>
+                    <div class="alert ok" style="margin-top:16px">
+                        <p style="margin:0 0 8px"><strong>Chaves reveladas (visíveis apenas nesta visualização):</strong></p>
+                        <p class="hint" style="margin:6px 0 2px">Chave AES-256 da base de dados (<code>db_key</code>):</p>
+                        <code class="key-reveal"><?= Admin::e((string) $revealedKeys['db_key']) ?></code>
+                        <p class="hint" style="margin:8px 0 2px">Chave mestra da API (<code>api_key</code>):</p>
+                        <code class="key-reveal"><?= Admin::e((string) $revealedKeys['api_key']) ?></code>
+                        <textarea id="adminKeySummaryRaw" hidden><?= Admin::e((string) $revealedKeys['summary']) ?></textarea>
+                        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+                            <button type="button" class="small primary" onclick="downloadAdminKeySummary()">Descarregar resumo (.txt)</button>
+                            <button type="button" class="small" id="copyAdminKeysBtn" onclick="copyAdminKeySummary()">Copiar resumo</button>
+                        </div>
+                    </div>
+                <?php endif; ?>
+
+                <form method="post" action="action.php" style="margin-top:16px">
+                    <input type="hidden" name="csrf" value="<?= Admin::csrfToken() ?>">
+                    <input type="hidden" name="do" value="export_keys">
+
+                    <label for="ek_current_password">Palavra-passe atual do administrador</label>
+                    <input type="password" id="ek_current_password" name="current_password" required autocomplete="current-password"
+                           placeholder="Confirme a sua palavra-passe para revelar ou exportar">
+                    <p class="hint">
+                        Guarde o ficheiro <code>smsapi-gateway-chaves.txt</code> num cofre de palavras-passe. Sem a <code>db_key</code> não é possível desencriptar a base de dados nem restaurar backups <code>.smsbak</code>.
+                    </p>
+
+                    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px">
+                        <button type="submit" name="mode" value="download" class="primary">Descarregar resumo (.txt)</button>
+                        <button type="submit" name="mode" value="reveal">Mostrar chaves no ecrã</button>
+                    </div>
+                </form>
+            </section>
+
+            <section class="card" id="backup-db">
+                <h2>Backup e Restauro da Base de Dados</h2>
+                <p class="muted">
+                    Exporta todas as tabelas do gateway num ficheiro comprimido e integralmente cifrado com <strong><?= Admin::e(Crypto::activeCipher()) ?></strong> (<code>.smsbak</code>), compatível entre SQLite e MySQL.
+                </p>
+
+                <form method="post" action="action.php" style="margin:14px 0 20px">
+                    <input type="hidden" name="csrf" value="<?= Admin::csrfToken() ?>">
+                    <input type="hidden" name="do" value="backup_export">
+                    <button type="submit" class="primary">Descarregar backup encriptado (.smsbak)</button>
+                </form>
+
+                <hr>
+
+                <h2>Restaurar base de dados</h2>
+                <p class="hint">
+                    Substitui telefones, fila de SMS, chaves externas, registos e contas de utilizador pelos dados do backup. Antes de aplicar, o servidor grava automaticamente uma cópia preventiva em <code>storage/pre-restore-*.smsbak</code>.
+                </p>
+
+                <form method="post" action="action.php" enctype="multipart/form-data"
+                      onsubmit="return confirm('Substituir todos os dados atuais da base de dados pelo ficheiro de backup selecionado?')">
+                    <input type="hidden" name="csrf" value="<?= Admin::csrfToken() ?>">
+                    <input type="hidden" name="do" value="backup_restore">
+
+                    <label for="br_file">Ficheiro de backup (<code>.smsbak</code>)</label>
+                    <input type="file" id="br_file" name="backup_file" accept=".smsbak,application/octet-stream" required>
+
+                    <label for="br_key">Chave de desencriptação do backup (opcional)</label>
+                    <input type="text" id="br_key" name="backup_db_key" autocomplete="off"
+                           placeholder="Em branco = usar a db_key atual deste servidor">
+                    <p class="hint">Preencha apenas se o backup tiver sido criado noutro servidor com uma <code>db_key</code> diferente.</p>
+
+                    <label for="br_password">Palavra-passe atual do administrador</label>
+                    <input type="password" id="br_password" name="current_password" required autocomplete="current-password">
+
+                    <label class="checkline" style="margin-top:12px">
+                        <input type="checkbox" name="confirm_replace" value="1" required>
+                        <span>Confirmo que pretendo substituir todos os dados atuais (dispositivos, fila, chaves e contas) pelos dados deste backup.</span>
+                    </label>
+
+                    <button type="submit" class="danger" style="margin-top:12px">Restaurar base de dados</button>
+                </form>
+            </section>
+        </div>
+    <?php endif; ?>
 </main>
 
 <p class="site-foot">Desenvolvido por <a href="https://lplogic.net" target="_blank" rel="noopener">lplogic.net</a> · Tradução automática pelo Google Tradutor.</p>
@@ -1066,6 +1191,42 @@ function reveal() {
     const el = document.getElementById('apiKey');
     if (!el) return;
     el.classList.toggle('hidden-secret');
+}
+</script>
+<script>
+function downloadAdminKeySummary() {
+    const el = document.getElementById('adminKeySummaryRaw');
+    if (!el) return;
+    const blob = new Blob([el.value], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'smsapi-gateway-chaves.txt';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function copyAdminKeySummary() {
+    const el = document.getElementById('adminKeySummaryRaw');
+    const btn = document.getElementById('copyAdminKeysBtn');
+    if (!el) return;
+    const done = () => {
+        if (!btn) return;
+        const orig = btn.textContent;
+        btn.textContent = 'Resumo copiado!';
+        setTimeout(() => { btn.textContent = orig; }, 2200);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(el.value).then(done);
+    } else {
+        el.hidden = false;
+        el.select();
+        document.execCommand('copy');
+        el.hidden = true;
+        done();
+    }
 }
 </script>
 <?= SmsApi\Translate::script() ?>

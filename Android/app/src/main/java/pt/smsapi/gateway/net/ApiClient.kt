@@ -220,28 +220,57 @@ class ApiClient(
      */
     private fun explain(e: Exception): String {
         val text = chainText(e)
+        val lang = java.util.Locale.getDefault().language.lowercase(java.util.Locale.ROOT)
 
         return when {
-            text.contains("cleartext") ->
-                "O Android bloqueou a ligação: o endereço usa http://. Use https:// ou, numa rede local, o IP privado do servidor."
+            text.contains("cleartext") -> when (lang) {
+                "pt" -> "O Android bloqueou a ligação: o endereço usa http://. Use https:// ou, numa rede local, o IP privado do servidor."
+                "es" -> "Android bloqueó la conexión: la dirección usa http://. Use https:// o, en red local, la IP privada del servidor."
+                "fr" -> "Android a bloqué la connexion : l'adresse utilise http://. Utilisez https:// ou, sur un réseau local, l'IP privée du serveur."
+                else -> "Android blocked cleartext http:// traffic. Use https:// or a private local network IP."
+            }
 
-            text.contains("unexpected end of stream") || text.contains("connection reset") ->
-                "O servidor fechou a ligação a meio da resposta. Algum proxy ou balanceador corta ligações inativas; a app já tentou novamente numa ligação nova."
+            text.contains("unexpected end of stream") || text.contains("connection reset") -> when (lang) {
+                "pt" -> "O servidor fechou a ligação a meio da resposta. A app já tentou novamente numa ligação nova."
+                "es" -> "El servidor cerró la conexión a mitad de la respuesta. La aplicación ya reintentó con una conexión nueva."
+                "fr" -> "Le serveur a fermé la connexion en cours de réponse. L'application a déjà réessayé sur une nouvelle connexion."
+                else -> "The server closed the connection mid-response. Retried on a fresh connection."
+            }
 
-            text.contains("timeout") || text.contains("timed out") ->
-                "O servidor não respondeu a tempo. Verifique a ligação e se o endereço está correto."
+            text.contains("timeout") || text.contains("timed out") -> when (lang) {
+                "pt" -> "O servidor não respondeu a tempo. Verifique a ligação e se o endereço está correto."
+                "es" -> "El servidor no respondió a tiempo. Compruebe la conexión y la dirección."
+                "fr" -> "Le serveur n'a pas répondu à temps. Vérifiez la connexion et l'adresse."
+                else -> "The server timed out. Check your connection and server address."
+            }
 
-            text.contains("unable to resolve") || text.contains("unknownhost") ->
-                "O endereço do servidor não foi resolvido. Verifique o domínio."
+            text.contains("unable to resolve") || text.contains("unknownhost") -> when (lang) {
+                "pt" -> "O endereço do servidor não foi resolvido. Verifique o domínio."
+                "es" -> "No se pudo resolver la dirección del servidor. Compruebe el dominio."
+                "fr" -> "Impossible de résoudre l'adresse du serveur. Vérifiez le domaine."
+                else -> "Could not resolve the server hostname. Check the domain."
+            }
 
-            text.contains("econnrefused") || text.contains("failed to connect") ->
-                "Ligação recusada. Não há nada a responder nesse endereço e porta."
+            text.contains("econnrefused") || text.contains("failed to connect") -> when (lang) {
+                "pt" -> "Ligação recusada. Não há nada a responder nesse endereço e porta."
+                "es" -> "Conexión rechazada. No hay ningún servicio respondiendo en esa dirección y puerto."
+                "fr" -> "Connexion refusée. Aucun service ne répond à cette adresse et ce port."
+                else -> "Connection refused. Nothing is listening on that host and port."
+            }
 
-            text.contains("ehostunreach") || text.contains("enetunreach") ->
-                "Sem rota para o servidor. Verifique a ligação de dados do telefone."
+            text.contains("ehostunreach") || text.contains("enetunreach") -> when (lang) {
+                "pt" -> "Sem rota para o servidor. Verifique a ligação de dados do telefone."
+                "es" -> "Sin ruta hacia el servidor. Compruebe la conexión de datos del teléfono."
+                "fr" -> "Aucune route vers le serveur. Vérifiez la connexion réseau du téléphone."
+                else -> "No route to host. Check the phone's network connection."
+            }
 
-            text.contains("certpathvalidator") || text.contains("ssl") ->
-                "Certificado inválido ou expirado no servidor."
+            text.contains("certpathvalidator") || text.contains("ssl") -> when (lang) {
+                "pt" -> "Certificado TLS/SSL inválido ou expirado no servidor."
+                "es" -> "Certificado TLS/SSL no válido o caducado en el servidor."
+                "fr" -> "Certificat TLS/SSL invalide ou expiré sur le serveur."
+                else -> "Invalid or expired TLS/SSL certificate on the server."
+            }
 
             else -> e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
         }

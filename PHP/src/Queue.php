@@ -8,6 +8,9 @@ namespace SmsApi;
  * The SMS queue. The website only ever writes here; the Android phone only
  * ever claims and reports back. Rows are claimed atomically so two devices
  * polling at the same time never receive the same message.
+ *
+ * Sensitive fields (phone, body, last_error, external_ref) are stored encrypted
+ * with AES-256-GCM at rest and transparently decrypted when read.
  */
 final class Queue
 {
@@ -16,10 +19,63 @@ final class Queue
     public const STATUS_SENT = 'sent';
     public const STATUS_FAILED = 'failed';
 
+    private readonly ?Crypto $crypto;
+
     public function __construct(
         private readonly Database $db,
-        private readonly array $config
+        private readonly array $config,
+        ?Crypto $crypto = null
     ) {
+        if ($crypto !== null) {
+            $this->crypto = $crypto;
+        } elseif (!empty($config['db_key']) && is_string($config['db_key'])) {
+            $this->crypto = Crypto::fromKey($config['db_key']);
+        } else {
+            $this->crypto = $db->crypto() ?? App::tryCrypto();
+        }
+    }
+
+    /**
+     * Desencripta as colunas sensíveis de um registo de sms_queue.
+     *
+     * @param array<string,mixed> $row
+     * @return array<string,mixed>
+     */
+    public function decryptRow(array $row): array
+    {
+        if ($this->crypto === null) {
+            return $row;
+        }
+        foreach (['phone', 'body', 'last_error', 'external_ref'] as $col) {
+            if (array_key_exists($col, $row) && $row[$col] !== null) {
+                $row[$col] = $this->crypto->decrypt((string) $row[$col]);
+            }
+        }
+        return $row;
+    }
+
+    private function encrypt(?string $value): ?string
+    {
+        if ($value === null || $this->crypto === null) {
+            return $value;
+        }
+        return $this->crypto->encrypt($value);
+    }
+
+    private function decrypt(?string $value): ?string
+    {
+        if ($value === null || $this->crypto === null) {
+            return $value;
+        }
+        return $this->crypto->decrypt($value);
+    }
+
+    private function blindIndex(?string $value): ?string
+    {
+        if ($value === null || trim($value) === '' || $this->crypto === null) {
+            return null;
+        }
+        return $this->crypto->blindIndex($value);
     }
 
     /**
@@ -70,18 +126,23 @@ final class Queue
         $analysis = SmsText::analyze($body);
         $this->guardSegmentCount($analysis, $body);
 
+        $cleanRef = ($externalRef !== null && trim($externalRef) !== '')
+            ? substr(trim($externalRef), 0, 190)
+            : null;
+
         $id = $this->db->insert(
             'INSERT INTO sms_queue
-                (device_id, phone, body, status, attempts, max_attempts, created_at, external_ref, encoding, segments, queue_key_id)
-             VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)',
+                (device_id, phone, body, status, attempts, max_attempts, created_at, external_ref, external_ref_hash, encoding, segments, queue_key_id)
+             VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)',
             [
                 $deviceId,
-                $phone,
-                $body,
+                $this->encrypt($phone),
+                $this->encrypt($body),
                 self::STATUS_PENDING,
                 (int) ($this->config['settings']['max_attempts'] ?? 3),
                 time(),
-                $externalRef !== null ? substr($externalRef, 0, 190) : null,
+                $this->encrypt($cleanRef),
+                $this->blindIndex($cleanRef),
                 $analysis['encoding'],
                 $analysis['segments'],
                 $queueKeyId,
@@ -163,7 +224,7 @@ final class Queue
         $limit = max(1, min($limit, (int) ($this->config['settings']['max_per_poll'] ?? 25)));
         $claimTimeout = (int) ($this->config['settings']['claim_timeout'] ?? 300);
 
-        return $this->db->transaction(function (Database $db) use ($deviceId, $limit, $claimTimeout): array {
+        $rows = $this->db->transaction(function (Database $db) use ($deviceId, $limit, $claimTimeout): array {
             // Give up on claims that were never confirmed (phone died mid-send).
             $db->run(
                 'UPDATE sms_queue SET status = ?, claimed_at = NULL, claimed_by = NULL
@@ -202,6 +263,8 @@ final class Queue
                 $ids
             );
         });
+
+        return array_map(fn (array $row): array => $this->decryptRow($row), $rows);
     }
 
     /** Marks messages as successfully handed to the modem. */
@@ -230,7 +293,7 @@ final class Queue
      */
     public function fail(int $deviceId, int $id, string $reason): array
     {
-        $row = $this->db->one('SELECT * FROM sms_queue WHERE id = ?', [$id]);
+        $row = $this->db->one('SELECT id, claimed_by, attempts, max_attempts FROM sms_queue WHERE id = ?', [$id]);
         if ($row === null || (int) $row['claimed_by'] !== $deviceId) {
             throw ApiException::notFound('Mensagem não encontrada ou não pertence a este dispositivo.', 'queue_not_found');
         }
@@ -242,10 +305,22 @@ final class Queue
 
         $this->db->run(
             'UPDATE sms_queue SET status = ?, last_error = ?, claimed_at = NULL, claimed_by = NULL WHERE id = ?',
-            [$exhausted ? self::STATUS_FAILED : self::STATUS_PENDING, $reason, $id]
+            [$exhausted ? self::STATUS_FAILED : self::STATUS_PENDING, $this->encrypt($reason), $id]
         );
 
         return ['status' => $exhausted ? self::STATUS_FAILED : self::STATUS_PENDING, 'attempts' => $attempts];
+    }
+
+    /**
+     * Últimas mensagens na fila, já desencriptadas para apresentação no painel.
+     *
+     * @return list<array<string,mixed>>
+     */
+    public function recent(int $limit = 40): array
+    {
+        $limit = max(1, min(500, $limit));
+        $rows = $this->db->all('SELECT * FROM sms_queue ORDER BY id DESC LIMIT ' . $limit);
+        return array_map(fn (array $row): array => $this->decryptRow($row), $rows);
     }
 
     /**
@@ -264,10 +339,10 @@ final class Queue
             ? $this->db->one('SELECT * FROM sms_queue WHERE id = ?', [$id])
             : $this->db->one('SELECT * FROM sms_queue WHERE id = ? AND queue_key_id = ?', [$id, $queueKeyId]);
 
-        return $row;
+        return $row !== null ? $this->decryptRow($row) : null;
     }
 
-    /** Procura pela referência externa que o próprio site forneceu. */
+    /** Procura pela referência externa que o próprio site forneceu (através de blind index HMAC-SHA256). */
     public function findByReference(string $reference, ?int $queueKeyId = null): ?array
     {
         $reference = substr(trim($reference), 0, 190);
@@ -275,21 +350,36 @@ final class Queue
             return null;
         }
 
-        return $queueKeyId === null
-            ? $this->db->one('SELECT * FROM sms_queue WHERE external_ref = ? ORDER BY id DESC LIMIT 1', [$reference])
-            : $this->db->one(
-                'SELECT * FROM sms_queue WHERE external_ref = ? AND queue_key_id = ? ORDER BY id DESC LIMIT 1',
-                [$reference, $queueKeyId]
-            );
+        $row = null;
+        $refHash = $this->blindIndex($reference);
+
+        if ($refHash !== null) {
+            $row = $queueKeyId === null
+                ? $this->db->one('SELECT * FROM sms_queue WHERE external_ref_hash = ? ORDER BY id DESC LIMIT 1', [$refHash])
+                : $this->db->one(
+                    'SELECT * FROM sms_queue WHERE external_ref_hash = ? AND queue_key_id = ? ORDER BY id DESC LIMIT 1',
+                    [$refHash, $queueKeyId]
+                );
+        }
+
+        // Compatibilidade com registos anteriores ainda sem external_ref_hash.
+        if ($row === null) {
+            $row = $queueKeyId === null
+                ? $this->db->one(
+                    'SELECT * FROM sms_queue WHERE external_ref_hash IS NULL AND external_ref = ? ORDER BY id DESC LIMIT 1',
+                    [$reference]
+                )
+                : $this->db->one(
+                    'SELECT * FROM sms_queue WHERE external_ref_hash IS NULL AND external_ref = ? AND queue_key_id = ? ORDER BY id DESC LIMIT 1',
+                    [$reference, $queueKeyId]
+                );
+        }
+
+        return $row !== null ? $this->decryptRow($row) : null;
     }
 
     /**
      * Espera que a mensagem deixe de estar pendente.
-     *
-     * Só faz sentido quando o site quer a resposta antes de mostrar nada ao
-     * utilizador. Fora disso o envio devolve logo o id e o site consulta o
-     * estado quando lhe interessar — um pedido externo não deve ficar preso
-     * à espera do modem.
      *
      * @return array{status:string, sent_at:?int, error:?string, attempts:int, settled:bool}
      */
@@ -309,10 +399,11 @@ final class Queue
 
             $status = (string) $row['status'];
             if ($status === self::STATUS_SENT || $status === self::STATUS_FAILED) {
+                $error = $row['last_error'] !== null ? $this->decrypt((string) $row['last_error']) : null;
                 return [
                     'status' => $status,
                     'sent_at' => $row['sent_at'] !== null ? (int) $row['sent_at'] : null,
-                    'error' => $row['last_error'] !== null ? (string) $row['last_error'] : null,
+                    'error' => $error,
                     'attempts' => (int) $row['attempts'],
                     'settled' => true,
                 ];

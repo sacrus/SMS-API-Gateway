@@ -34,6 +34,11 @@ final class Config
         return 'sms_' . bin2hex(random_bytes(24));
     }
 
+    public static function generateDbKey(): string
+    {
+        return Crypto::generateKey();
+    }
+
     /** Serialises the config into a PHP file that returns an array. */
     public static function export(array $config): string
     {

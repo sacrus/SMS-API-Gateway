@@ -12,8 +12,9 @@ namespace SmsApi;
  * copiada para a tabela na primeira utilização, por isso uma instalação
  * existente continua a entrar com a mesma palavra-passe sem tocar em nada.
  *
- * As palavras-passe nunca são guardadas em claro: só o hash de password_hash(),
- * que não permite recuperar a original.
+ * As palavras-passe nunca são guardadas em claro: só o hash de password_hash().
+ * Os dados pessoais (display_name, email, phone) são guardados encriptados com
+ * AES-256-GCM na base de dados.
  */
 final class Users
 {
@@ -26,9 +27,40 @@ final class Users
     /** Hash falso, usado para gastar o mesmo tempo quando o utilizador não existe. */
     private const DUMMY_HASH = '$2y$10$usesomesillystringfor.e6zk2hZ0YQW4w5i4uWvS0lFbp1lJq0K';
 
+    private readonly ?Crypto $crypto;
+
     public function __construct(
-        private readonly Database $db
+        private readonly Database $db,
+        ?Crypto $crypto = null
     ) {
+        $this->crypto = $crypto ?? $db->crypto() ?? App::tryCrypto();
+    }
+
+    /**
+     * Desencripta os campos pessoais de uma linha de admin_users.
+     *
+     * @param array<string,mixed> $row
+     * @return array<string,mixed>
+     */
+    public function decryptRow(array $row): array
+    {
+        if ($this->crypto === null) {
+            return $row;
+        }
+        foreach (['display_name', 'email', 'phone'] as $col) {
+            if (array_key_exists($col, $row) && $row[$col] !== null) {
+                $row[$col] = $this->crypto->decrypt((string) $row[$col]);
+            }
+        }
+        return $row;
+    }
+
+    private function encrypt(?string $value): ?string
+    {
+        if ($value === null || $this->crypto === null) {
+            return $value;
+        }
+        return $this->crypto->encrypt($value);
     }
 
     /**
@@ -49,22 +81,25 @@ final class Users
             return;
         }
 
+        $display = mb_substr($username, 0, 120);
         $this->db->insert(
             'INSERT INTO admin_users (username, password_hash, display_name, is_active, created_at)
              VALUES (?, ?, ?, 1, ?)',
-            [mb_substr($username, 0, 60), $hash, mb_substr($username, 0, 120), time()]
+            [mb_substr($username, 0, 60), $hash, $this->encrypt($display), time()]
         );
     }
 
     /** @return list<array> */
     public function all(): array
     {
-        return $this->db->all('SELECT * FROM admin_users ORDER BY is_active DESC, username ASC');
+        $rows = $this->db->all('SELECT * FROM admin_users ORDER BY is_active DESC, username ASC');
+        return array_map(fn (array $row): array => $this->decryptRow($row), $rows);
     }
 
     public function find(int $id): ?array
     {
-        return $this->db->one('SELECT * FROM admin_users WHERE id = ?', [$id]);
+        $row = $this->db->one('SELECT * FROM admin_users WHERE id = ?', [$id]);
+        return $row !== null ? $this->decryptRow($row) : null;
     }
 
     public function findByUsername(string $username): ?array
@@ -76,7 +111,7 @@ final class Users
 
         $exact = $this->db->one('SELECT * FROM admin_users WHERE username = ?', [$username]);
         if ($exact !== null) {
-            return $exact;
+            return $this->decryptRow($exact);
         }
 
         // Não se usa "COLLATE NOCASE": essa sintaxe só existe no SQLite e o
@@ -84,7 +119,7 @@ final class Users
         // em PHP — funciona igual nos dois motores.
         foreach ($this->db->all('SELECT * FROM admin_users') as $row) {
             if (strcasecmp((string) $row['username'], $username) === 0) {
-                return $row;
+                return $this->decryptRow($row);
             }
         }
 
@@ -146,11 +181,6 @@ final class Users
 
     /**
      * Regista uma tentativa falhada e bloqueia quando chega ao limite.
-     *
-     * A contagem guarda-se sempre. Uma versão anterior guardava zero enquanto
-     * não estivesse bloqueada, o que fazia o contador não passar nunca de 1 e
-     * o bloqueio nunca chegava a acontecer — exactamente o oposto do que se
-     * quer.
      */
     private function registerFailure(array $user): void
     {
@@ -165,10 +195,6 @@ final class Users
 
     /**
      * Cria a conta inicial a partir de um hash já feito.
-     *
-     * Usado pelo instalador, onde a palavra-passe já foi validada e guardada
-     * com password_hash() noutro sítio. Evita criar a conta com uma senha
-     * descartável só para a substituir a seguir.
      *
      * @throws ApiException
      */
@@ -186,10 +212,20 @@ final class Users
             throw ApiException::badRequest('Já existe uma conta com esse nome de utilizador.', 'username_taken');
         }
 
+        $email = self::normalizeEmail($email);
+        $phone = self::normalizePhone($phone);
+
         return (int) $this->db->insert(
             'INSERT INTO admin_users (username, password_hash, display_name, email, phone, is_active, created_at)
              VALUES (?, ?, ?, ?, ?, 1, ?)',
-            [$username, $passwordHash, $username, $email !== '' ? $email : null, $phone !== '' ? $phone : null, time()]
+            [
+                $username,
+                $passwordHash,
+                $this->encrypt($username),
+                $email !== '' ? $this->encrypt($email) : null,
+                $phone !== '' ? $this->encrypt($phone) : null,
+                time(),
+            ]
         );
     }
 
@@ -211,6 +247,7 @@ final class Users
         }
         $email = self::normalizeEmail($email);
         $phone = self::normalizePhone($phone);
+        $cleanDisplay = mb_substr(trim($displayName), 0, 120);
 
         return (int) $this->db->insert(
             'INSERT INTO admin_users (username, password_hash, display_name, email, phone, is_active, created_at)
@@ -218,9 +255,9 @@ final class Users
             [
                 $username,
                 password_hash($password, PASSWORD_DEFAULT),
-                mb_substr(trim($displayName), 0, 120) !== '' ? mb_substr(trim($displayName), 0, 120) : $username,
-                $email !== '' ? $email : null,
-                $phone !== '' ? $phone : null,
+                $this->encrypt($cleanDisplay !== '' ? $cleanDisplay : $username),
+                $email !== '' ? $this->encrypt($email) : null,
+                $phone !== '' ? $this->encrypt($phone) : null,
                 time(),
             ]
         );
@@ -257,9 +294,9 @@ final class Users
             'UPDATE admin_users SET username = ?, display_name = ?, email = ?, phone = ? WHERE id = ?',
             [
                 $username,
-                $displayName !== '' ? $displayName : $username,
-                $email !== '' ? $email : null,
-                $phone !== '' ? $phone : null,
+                $this->encrypt($displayName !== '' ? $displayName : $username),
+                $email !== '' ? $this->encrypt($email) : null,
+                $phone !== '' ? $this->encrypt($phone) : null,
                 $id,
             ]
         );
@@ -332,9 +369,6 @@ final class Users
 
     /**
      * @throws ApiException
-     *
-     * Aceita o mesmo formato do envio de SMS, para não haver duas regras
-     * diferentes para o mesmo número.
      */
     public static function normalizePhone(string $phone): string
     {
@@ -345,8 +379,6 @@ final class Users
         if (!preg_match('/^\+?[0-9][0-9\s\-().]{4,24}$/', $phone)) {
             throw ApiException::badRequest('Número de telefone inválido.', 'invalid_phone');
         }
-        // Guarda-se só o que serve para enviar: os espaços e parênteses não são
-        // necessários e só complicam a comparação.
         return preg_replace('/[\s\-().]/', '', $phone) ?? $phone;
     }
 }

@@ -1,6 +1,15 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+}
+
+val signingPropsFile = rootProject.projectDir.parentFile.resolve("signing/keystore.properties")
+val signingProps = Properties().apply {
+    if (signingPropsFile.isFile) {
+        signingPropsFile.inputStream().use { load(it) }
+    }
 }
 
 android {
@@ -15,7 +24,23 @@ android {
         versionName = "1.0.0"
         // Only the languages we actually ship. Without this the APK also carries
         // every locale bundled with AppCompat and Material.
-        resourceConfigurations += listOf("pt", "es", "en", "fr")
+        resourceConfigurations += listOf("en", "pt", "es", "fr")
+    }
+
+    signingConfigs {
+        create("release") {
+            val path = (project.findProperty("RELEASE_STORE_FILE") as String?)
+                ?: signingProps.getProperty("storeFile")
+            if (!path.isNullOrBlank()) {
+                storeFile = file(path)
+                storePassword = (project.findProperty("RELEASE_STORE_PASSWORD") as String?)
+                    ?: signingProps.getProperty("storePassword")
+                keyAlias = (project.findProperty("RELEASE_KEY_ALIAS") as String?)
+                    ?: signingProps.getProperty("keyAlias")
+                keyPassword = (project.findProperty("RELEASE_KEY_PASSWORD") as String?)
+                    ?: signingProps.getProperty("keyPassword")
+            }
+        }
     }
 
     buildTypes {
@@ -26,6 +51,10 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            val releaseSigning = signingConfigs.getByName("release")
+            if (releaseSigning.storeFile?.isFile == true) {
+                signingConfig = releaseSigning
+            }
         }
         debug {
             applicationIdSuffix = ".debug"

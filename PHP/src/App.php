@@ -6,17 +6,34 @@ namespace SmsApi;
 
 /**
  * Lazily-built container so every entry point shares the same config,
- * database connection and queue instance.
+ * database connection, encryption engine and queue instance.
  */
 final class App
 {
     private static ?array $config = null;
     private static ?Database $db = null;
+    private static ?Crypto $crypto = null;
+    private static ?string $cryptoKeySource = null;
+    private static ?Database $servicesDb = null;
     private static ?Queue $queue = null;
     private static ?Auth $auth = null;
     private static ?QueueKeys $queueKeys = null;
     private static ?Users $users = null;
     private static ?Mailer $mailer = null;
+
+    public static function reset(): void
+    {
+        self::$config = null;
+        self::$db = null;
+        self::$crypto = null;
+        self::$cryptoKeySource = null;
+        self::$servicesDb = null;
+        self::$queue = null;
+        self::$auth = null;
+        self::$queueKeys = null;
+        self::$users = null;
+        self::$mailer = null;
+    }
 
     public static function config(): array
     {
@@ -25,10 +42,59 @@ final class App
             if ($config === null) {
                 throw new \RuntimeException('config.php em falta. Execute install.php para instalar o gateway.');
             }
+            if (empty($config['db_key']) || !is_string($config['db_key'])) {
+                $config = self::upgradeMissingDbKey($config);
+            }
             date_default_timezone_set((string) ($config['timezone'] ?? 'Europe/Lisbon'));
             self::$config = $config;
+        } elseif (empty(self::$config['db_key']) || !is_string(self::$config['db_key'])) {
+            self::$config['db_key'] = Crypto::generateKey();
         }
         return self::$config;
+    }
+
+    /**
+     * Migração automática para instalações anteriores sem db_key no config.php.
+     *
+     * Usa bloqueio exclusivo em disco para que dois pedidos simultâneos nunca
+     * gerem duas chaves diferentes na transição.
+     */
+    private static function upgradeMissingDbKey(array $loaded): array
+    {
+        $configPath = Config::path();
+        $lockPath = $configPath . '.keylock';
+        $lockHandle = @fopen($lockPath, 'c+');
+
+        try {
+            if ($lockHandle !== false) {
+                @flock($lockHandle, LOCK_EX);
+            }
+
+            if (function_exists('opcache_invalidate')) {
+                @opcache_invalidate($configPath, true);
+            }
+            $fresh = Config::load();
+            if (is_array($fresh) && !empty($fresh['db_key']) && is_string($fresh['db_key'])) {
+                return $fresh;
+            }
+
+            $base = is_array($fresh) ? $fresh : $loaded;
+            $base['db_key'] = Crypto::generateKey();
+            if (!isset($base['app']) || !is_array($base['app'])) {
+                $base['app'] = [];
+            }
+            $base['app']['db_key_autogen_notice'] = true;
+            $base['app']['db_key_generated_at'] = date('c');
+
+            Installer::write($base, false);
+            return $base;
+        } finally {
+            if ($lockHandle !== false) {
+                @flock($lockHandle, LOCK_UN);
+                @fclose($lockHandle);
+                @unlink($lockPath);
+            }
+        }
     }
 
     public static function isInstalled(): bool
@@ -36,34 +102,105 @@ final class App
         return Config::exists();
     }
 
+    public static function crypto(): Crypto
+    {
+        $key = (string) (self::config()['db_key'] ?? '');
+        if (self::$crypto === null || self::$cryptoKeySource !== $key) {
+            self::$crypto = Crypto::fromKey($key);
+            self::$cryptoKeySource = $key;
+        }
+        return self::$crypto;
+    }
+
+    /**
+     * Obtém a instância de Crypto se o gateway já estiver configurado, ou null
+     * em testes isolados que instanciem serviços sem config.php.
+     */
+    public static function tryCrypto(): ?Crypto
+    {
+        try {
+            if (self::$config !== null && !empty(self::$config['db_key'])) {
+                return self::crypto();
+            }
+            if (!Config::exists()) {
+                return null;
+            }
+            $loaded = Config::load();
+            if (!is_array($loaded)) {
+                return null;
+            }
+            if (empty($loaded['db_key'])) {
+                return self::crypto();
+            }
+            return Crypto::fromKey((string) $loaded['db_key']);
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
     public static function db(): Database
     {
-        return self::$db ??= Database::connect(self::config()['db']);
+        if (self::$db === null) {
+            self::$db = Database::connect(self::config()['db'], self::crypto());
+        }
+        return self::$db;
+    }
+
+    private static function syncServicesDb(): Database
+    {
+        $db = self::db();
+        if (self::$servicesDb !== $db) {
+            self::$servicesDb = $db;
+            self::$queue = null;
+            self::$auth = null;
+            self::$queueKeys = null;
+            self::$users = null;
+        }
+        return $db;
     }
 
     public static function queue(): Queue
     {
-        return self::$queue ??= new Queue(self::db(), self::config());
+        $db = self::syncServicesDb();
+        return self::$queue ??= new Queue($db, self::config(), self::crypto());
     }
 
     public static function auth(): Auth
     {
-        return self::$auth ??= new Auth(self::db(), self::config());
+        $db = self::syncServicesDb();
+        return self::$auth ??= new Auth($db, self::config(), self::crypto());
     }
 
     public static function queueKeys(): QueueKeys
     {
-        return self::$queueKeys ??= new QueueKeys(self::db(), self::config());
+        $db = self::syncServicesDb();
+        return self::$queueKeys ??= new QueueKeys($db, self::config());
     }
 
     public static function users(): Users
     {
-        return self::$users ??= new Users(self::db());
+        $db = self::syncServicesDb();
+        return self::$users ??= new Users($db, self::crypto());
     }
 
     public static function mailer(): Mailer
     {
         return self::$mailer ??= new Mailer(self::config());
+    }
+
+    /**
+     * Desencripta campos sensíveis de uma linha da tabela devices.
+     *
+     * @param array<string,mixed> $device
+     * @return array<string,mixed>
+     */
+    public static function decryptDevice(array $device, ?Crypto $crypto = null): array
+    {
+        $engine = $crypto ?? self::tryCrypto();
+        if ($engine !== null && isset($device['notes']) && $device['notes'] !== null) {
+            $device['notes'] = $engine->decrypt((string) $device['notes']);
+        }
+        return $device;
     }
 
     /**

@@ -48,6 +48,9 @@ $missing = [];
 if (!extension_loaded('mbstring')) {
     $missing[] = 'mbstring — funções de texto multibyte (obrigatória)';
 }
+if (!extension_loaded('openssl')) {
+    $missing[] = 'openssl — encriptação AES-256 da base de dados (obrigatória)';
+}
 if (!extension_loaded('pdo')) {
     $missing[] = 'pdo — acesso à base de dados (obrigatória)';
 }

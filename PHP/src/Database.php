@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace SmsApi;
 
 use PDO;
+use PDOException;
 use PDOStatement;
 
 /**
@@ -14,19 +15,21 @@ use PDOStatement;
 final class Database
 {
     private PDO $pdo;
+    private ?Crypto $crypto;
 
-    private function __construct(PDO $pdo, public readonly string $driver)
+    private function __construct(PDO $pdo, public readonly string $driver, ?Crypto $crypto = null)
     {
         $this->pdo = $pdo;
+        $this->crypto = $crypto;
     }
 
     /** Public factory, used by the installer, the cron job and the tests. */
-    public static function open(array $config): self
+    public static function open(array $config, ?Crypto $crypto = null): self
     {
-        return self::connect($config);
+        return self::connect($config, $crypto);
     }
 
-    public static function connect(array $config): self
+    public static function connect(array $config, ?Crypto $crypto = null): self
     {
         $driver = (string) ($config['driver'] ?? 'sqlite');
 
@@ -49,7 +52,7 @@ final class Database
             $pdo->exec('PRAGMA busy_timeout = 8000');
             $pdo->exec('PRAGMA foreign_keys = ON');
 
-            return new self($pdo, 'sqlite');
+            return new self($pdo, 'sqlite', $crypto);
         }
 
         $charset = (string) ($config['charset'] ?? 'utf8mb4');
@@ -69,7 +72,17 @@ final class Database
         ]);
         $pdo->exec("SET NAMES {$charset} COLLATE {$charset}_unicode_ci");
 
-        return new self($pdo, 'mysql');
+        return new self($pdo, 'mysql', $crypto);
+    }
+
+    public function crypto(): ?Crypto
+    {
+        return $this->crypto;
+    }
+
+    public function setCrypto(?Crypto $crypto): void
+    {
+        $this->crypto = $crypto;
     }
 
     public function pdo(): PDO
@@ -153,6 +166,23 @@ final class Database
         ) > 0;
     }
 
+    private function dropIndexIfExists(string $table, string $index): void
+    {
+        if (!$this->indexExists($table, $index)) {
+            return;
+        }
+
+        try {
+            if ($this->driver === 'sqlite') {
+                $this->exec(sprintf('DROP INDEX IF EXISTS %s', $index));
+            } else {
+                $this->exec(sprintf('ALTER TABLE %s DROP INDEX %s', $table, $index));
+            }
+        } catch (PDOException) {
+            // Ignora corrida entre dois pedidos simultâneos na transição de esquema.
+        }
+    }
+
     private function createIndex(string $table, string $index, string $columns, bool $unique = false): void
     {
         if ($this->indexExists($table, $index)) {
@@ -219,13 +249,55 @@ final class Database
     }
 
     /**
-     * Creates every table if missing. Safe to run on every request, so a deploy
-     * never needs a separate migration step.
+     * Em MySQL, colunas antigas VARCHAR(32/64/120/190) são alargadas para TEXT
+     * para acomodar os criptogramas AES-256-GCM (ENC1: + Base64).
+     */
+    private function widenMysqlEncryptedColumns(): void
+    {
+        if ($this->driver !== 'mysql') {
+            return;
+        }
+
+        $rows = $this->all(
+            "SELECT TABLE_NAME, COLUMN_NAME
+             FROM information_schema.COLUMNS
+             WHERE TABLE_SCHEMA = DATABASE()
+               AND DATA_TYPE = 'varchar'
+               AND (
+                   (TABLE_NAME = 'sms_queue' AND COLUMN_NAME IN ('phone', 'external_ref'))
+                   OR (TABLE_NAME = 'admin_users' AND COLUMN_NAME IN ('display_name', 'email', 'phone'))
+               )"
+        );
+
+        foreach ($rows as $col) {
+            $table = (string) $col['TABLE_NAME'];
+            $name = (string) $col['COLUMN_NAME'];
+            if ($table === 'sms_queue' && $name === 'phone') {
+                $this->exec('ALTER TABLE sms_queue MODIFY COLUMN phone TEXT NOT NULL');
+            } elseif ($table === 'sms_queue' && $name === 'external_ref') {
+                $this->exec('ALTER TABLE sms_queue MODIFY COLUMN external_ref TEXT NULL');
+            } elseif ($table === 'admin_users' && $name === 'display_name') {
+                $this->exec('ALTER TABLE admin_users MODIFY COLUMN display_name TEXT NOT NULL');
+            } elseif ($table === 'admin_users' && $name === 'email') {
+                $this->exec('ALTER TABLE admin_users MODIFY COLUMN email TEXT NULL');
+            } elseif ($table === 'admin_users' && $name === 'phone') {
+                $this->exec('ALTER TABLE admin_users MODIFY COLUMN phone TEXT NULL');
+            }
+        }
+    }
+
+    /**
+     * Creates every table if missing and migrates legacy plaintext rows to
+     * AES-256-GCM field-level encryption idempotently.
      *
      * @return list<string> the table names that exist after the call
      */
-    public function migrate(): array
+    public function migrate(?Crypto $crypto = null): array
     {
+        if ($crypto !== null) {
+            $this->crypto = $crypto;
+        }
+
         $pk = $this->driver === 'sqlite'
             ? 'INTEGER PRIMARY KEY AUTOINCREMENT'
             : 'INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY';
@@ -256,7 +328,7 @@ final class Database
             'sms_queue' => "CREATE TABLE IF NOT EXISTS sms_queue (
                 id {$pk},
                 device_id BIGINT NULL,
-                phone VARCHAR(64) NOT NULL,
+                phone TEXT NOT NULL,
                 body TEXT NOT NULL,
                 status VARCHAR(20) NOT NULL DEFAULT 'pending',
                 attempts INT NOT NULL DEFAULT 0,
@@ -266,9 +338,11 @@ final class Database
                 created_at BIGINT NOT NULL,
                 sent_at BIGINT NULL,
                 last_error TEXT NULL,
-                external_ref VARCHAR(190) NULL,
+                external_ref TEXT NULL,
+                external_ref_hash VARCHAR(64) NULL,
                 encoding VARCHAR(8) NOT NULL DEFAULT 'gsm7',
-                segments INT NOT NULL DEFAULT 1
+                segments INT NOT NULL DEFAULT 1,
+                queue_key_id BIGINT NULL
             ){$suffix}",
 
             'nonces' => "CREATE TABLE IF NOT EXISTS nonces (
@@ -283,7 +357,8 @@ final class Database
                 device_id BIGINT NULL,
                 ip VARCHAR(45) NOT NULL DEFAULT '',
                 code INT NOT NULL DEFAULT 0,
-                message VARCHAR(255) NULL
+                message VARCHAR(255) NULL,
+                key_id BIGINT NULL
             ){$suffix}",
 
             // Chaves de submissao para sites e aplicacoes externas. key_hash e
@@ -304,15 +379,16 @@ final class Database
                 last_used_at BIGINT NULL,
                 last_used_ip VARCHAR(45) NULL
             ){$suffix}",
-        // Contas do painel. O config.php passa a guardar apenas a conta inicial, para
-            // que uma instalacao com um unico administrador continue a funcionar.
+
+            // Contas do painel. Os contactos (display_name, email, phone) são
+            // guardados encriptados em AES-256-GCM.
             'admin_users' => "CREATE TABLE IF NOT EXISTS admin_users (
                 id {$pk},
                 username VARCHAR(60) NOT NULL,
                 password_hash VARCHAR(255) NOT NULL,
-                display_name VARCHAR(120) NOT NULL DEFAULT '',
-                email VARCHAR(190) NULL,
-                phone VARCHAR(32) NULL,
+                display_name TEXT NOT NULL,
+                email TEXT NULL,
+                phone TEXT NULL,
                 is_active TINYINT(1) NOT NULL DEFAULT 1,
                 failed_attempts INT NOT NULL DEFAULT 0,
                 locked_until BIGINT NULL,
@@ -340,7 +416,7 @@ final class Database
             ['devices', 'idx_devices_token', 'token_hash', true],
             ['devices', 'idx_devices_install', 'install_id_hash', false],
             ['sms_queue', 'idx_queue_pick', 'status, device_id, id', false],
-            ['sms_queue', 'idx_queue_ref', 'external_ref', false],
+            ['sms_queue', 'idx_queue_ref_hash', 'external_ref_hash', false],
             ['api_log', 'idx_log_created', 'created_at', false],
             ['queue_keys', 'idx_qkey_hash', 'key_hash', true],
             // O limite de ritmo por chave conta linhas de api_log; sem este
@@ -363,14 +439,113 @@ final class Database
         $this->addColumnIfMissing('sms_queue', 'encoding', "VARCHAR(8) NOT NULL DEFAULT 'gsm7'");
         $this->addColumnIfMissing('sms_queue', 'segments', 'INT NOT NULL DEFAULT 1');
         $this->addColumnIfMissing('sms_queue', 'queue_key_id', 'BIGINT NULL');
+        $this->addColumnIfMissing('sms_queue', 'external_ref_hash', 'VARCHAR(64) NULL');
         $this->addColumnIfMissing('devices', 'sim_label', 'VARCHAR(120) NULL');
         $this->addColumnIfMissing('api_log', 'key_id', 'BIGINT NULL');
+
+        // Em MySQL não é possível converter external_ref para TEXT enquanto o
+        // índice antigo idx_queue_ref existir sobre a coluna. Remove-se antes.
+        $this->dropIndexIfExists('sms_queue', 'idx_queue_ref');
+        $this->widenMysqlEncryptedColumns();
 
         foreach ($indexes as [$table, $index, $columns, $unique]) {
             $this->createIndex($table, $index, $columns, $unique);
         }
 
+        $engine = $this->crypto ?? App::tryCrypto();
+        if ($engine !== null) {
+            $this->crypto = $engine;
+            $this->migratePlaintextRows($engine);
+        }
+
         return array_keys($tables);
+    }
+
+    /**
+     * Encripta registos legados em texto simples e preenche external_ref_hash.
+     *
+     * Faz primeiro consultas de leitura rápidas: se tudo já estiver encriptado,
+     * não abre nenhuma transação de escrita (evitando contenção em SQLite WAL).
+     */
+    private function migratePlaintextRows(Crypto $crypto): void
+    {
+        $unencryptedQueue = $this->all(
+            "SELECT id, phone, body, last_error, external_ref, external_ref_hash
+             FROM sms_queue
+             WHERE (phone != '' AND phone NOT LIKE 'ENC1:%' AND phone NOT LIKE 'ENCC1:%')
+                OR (body != '' AND body NOT LIKE 'ENC1:%' AND body NOT LIKE 'ENCC1:%')
+                OR (last_error IS NOT NULL AND last_error != '' AND last_error NOT LIKE 'ENC1:%' AND last_error NOT LIKE 'ENCC1:%')
+                OR (external_ref IS NOT NULL AND external_ref != '' AND (
+                    (external_ref NOT LIKE 'ENC1:%' AND external_ref NOT LIKE 'ENCC1:%')
+                    OR external_ref_hash IS NULL
+                ))"
+        );
+
+        $unencryptedUsers = $this->all(
+            "SELECT id, display_name, email, phone
+             FROM admin_users
+             WHERE (display_name != '' AND display_name NOT LIKE 'ENC1:%' AND display_name NOT LIKE 'ENCC1:%')
+                OR (email IS NOT NULL AND email != '' AND email NOT LIKE 'ENC1:%' AND email NOT LIKE 'ENCC1:%')
+                OR (phone IS NOT NULL AND phone != '' AND phone NOT LIKE 'ENC1:%' AND phone NOT LIKE 'ENCC1:%')"
+        );
+
+        $unencryptedDevices = $this->all(
+            "SELECT id, notes
+             FROM devices
+             WHERE notes IS NOT NULL AND notes != '' AND notes NOT LIKE 'ENC1:%' AND notes NOT LIKE 'ENCC1:%'"
+        );
+
+        if ($unencryptedQueue === [] && $unencryptedUsers === [] && $unencryptedDevices === []) {
+            return;
+        }
+
+        $this->transaction(static function (Database $tx) use ($crypto, $unencryptedQueue, $unencryptedUsers, $unencryptedDevices): void {
+            foreach ($unencryptedQueue as $row) {
+                $plainRef = isset($row['external_ref']) && $row['external_ref'] !== null && (string) $row['external_ref'] !== ''
+                    ? $crypto->decrypt((string) $row['external_ref'])
+                    : null;
+
+                $tx->run(
+                    'UPDATE sms_queue
+                     SET phone = ?, body = ?, last_error = ?, external_ref = ?, external_ref_hash = ?
+                     WHERE id = ?',
+                    [
+                        $crypto->encrypt((string) $row['phone']),
+                        $crypto->encrypt((string) $row['body']),
+                        isset($row['last_error']) && $row['last_error'] !== null ? $crypto->encrypt((string) $row['last_error']) : null,
+                        $plainRef !== null ? $crypto->encrypt($plainRef) : null,
+                        $crypto->blindIndex($plainRef),
+                        (int) $row['id'],
+                    ]
+                );
+            }
+
+            foreach ($unencryptedUsers as $row) {
+                $tx->run(
+                    'UPDATE admin_users SET display_name = ?, email = ?, phone = ? WHERE id = ?',
+                    [
+                        $crypto->encrypt((string) $row['display_name']),
+                        isset($row['email']) && $row['email'] !== null && (string) $row['email'] !== ''
+                            ? $crypto->encrypt((string) $row['email'])
+                            : null,
+                        isset($row['phone']) && $row['phone'] !== null && (string) $row['phone'] !== ''
+                            ? $crypto->encrypt((string) $row['phone'])
+                            : null,
+                        (int) $row['id'],
+                    ]
+                );
+            }
+
+            foreach ($unencryptedDevices as $row) {
+                $tx->run(
+                    'UPDATE devices SET notes = ? WHERE id = ?',
+                    [
+                        $crypto->encrypt((string) $row['notes']),
+                        (int) $row['id'],
+                    ]
+                );
+            }
+        });
     }
 
     /** Removes nonces and log rows older than the given TTL, in seconds. */

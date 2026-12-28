@@ -1,0 +1,30 @@
+# Built application files & caches
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+bin/
+gen/
+out/
+build/
+build_out/
+.gradle/
+.kotlin/
+
+# Local configuration & IDE
+local.properties
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Signing keys & secrets — NEVER commit
+*.jks
+*.keystore
+*.p12
+*.pem
+keystore/
+signing/
+keystore.properties

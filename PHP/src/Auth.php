@@ -15,10 +15,14 @@ namespace SmsApi;
  */
 final class Auth
 {
+    private readonly ?Crypto $crypto;
+
     public function __construct(
         private readonly Database $db,
-        private readonly array $config
+        private readonly array $config,
+        ?Crypto $crypto = null
     ) {
+        $this->crypto = $crypto ?? $db->crypto() ?? App::tryCrypto();
     }
 
     /**
@@ -106,7 +110,7 @@ final class Auth
             [time(), $request->ip(), (int) $device['id']]
         );
 
-        return $device;
+        return App::decryptDevice($device, $this->crypto);
     }
 
     private function enforceRateLimit(int $deviceId): void

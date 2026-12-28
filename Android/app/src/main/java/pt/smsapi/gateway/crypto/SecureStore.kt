@@ -11,7 +11,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Stores secrets (API key and device token) encrypted with AES-256-GCM.
+ * Stores secrets (API key and per-SIM device tokens) encrypted with AES-256-GCM.
  * The key itself never leaves the Android Keystore, so the values on disk are
  * useless to anyone who extracts the app's data directory.
  */
@@ -72,5 +72,14 @@ object SecureStore {
 
     fun remove(context: Context, name: String) {
         prefs(context).edit().remove(name).apply()
+    }
+
+    fun removeByPrefix(context: Context, prefix: String) {
+        val p = prefs(context)
+        val keys = p.all.keys.filter { it.startsWith(prefix) }
+        if (keys.isEmpty()) return
+        val editor = p.edit()
+        keys.forEach { editor.remove(it) }
+        editor.apply()
     }
 }

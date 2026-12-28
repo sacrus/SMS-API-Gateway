@@ -1,20 +1,40 @@
 <resources>
     <string name="app_name">SMSAPI Gateway</string>
 
+    <!-- Welcome / Onboarding -->
+    <string name="welcome_title">Bienvenido a SMSAPI Gateway</string>
+    <string name="welcome_body">Estimado usuario,\n\nEsta aplicación permite crear una pasarela de envío de SMS a través de las tarjetas SIM o eSIM asociadas a su dispositivo. Para su correcto funcionamiento, es imprescindible activar los permisos de Envío de SMS y de Estado del Teléfono.\n\nLa aplicación depende del paquete/sitio web en PHP instalado en un ordenador o servidor para establecer la conexión segura entre su sitio web o software y su teléfono móvil. Puede descargarlo en el sitio oficial del proyecto en https://smsgateway.lplogic.net o en GitHub en https://github.com/sacrus/SMS-API-Gateway/</string>
+    <string name="welcome_continue">Continuar</string>
+    <string name="flow_node_software">Sitio Web / App</string>
+    <string name="flow_node_php">Servidor PHP</string>
+    <string name="flow_node_phone">SIM / eSIM</string>
+    <string name="flow_node_sms">SMS Enviado</string>
+    <string name="flow_caption">Su Software  ➔  API PHP  ➔  Android SIM/eSIM  ➔  SMS</string>
+
     <!-- Setup -->
     <string name="setup_title">Configuración inicial</string>
     <string name="setup_subtitle">Introduzca los datos de su servidor. La clave de la API se definió al instalar el sitio web.</string>
     <string name="label_server_url">Dirección del servidor</string>
     <string name="hint_server_url">https://ejemplo.com/smsapi/</string>
     <string name="label_api_key">Clave de la API</string>
-    <string name="label_device_name">Nombre del teléfono</string>
+    <string name="label_device_name">Nombre base del teléfono</string>
     <string name="label_interval">Intervalo de comprobación (segundos)</string>
     <string name="label_max_per_poll">Máx. SMS por ciclo</string>
-    <string name="label_sim">Tarjeta SIM de salida</string>
-    <string name="sim_auto">Automática (predeterminada del sistema)</string>
-    <string name="sim_none">No hay ninguna tarjeta SIM activa</string>
-    <string name="sim_permission_needed">Autorice la lectura del estado del teléfono para elegir la tarjeta SIM</string>
+    <string name="label_sim">Tarjetas SIM / eSIM de salida</string>
+    <string name="sim_multi_hint">Marque una o varias tarjetas SIM/eSIM para registrar cada una con un ID independiente en el sitio web.</string>
+    <string name="sim_auto">Automática (SIM predeterminada del sistema — 1 ID)</string>
+    <string name="sim_auto_short">Automática</string>
+    <string name="sim_auto_with_card">Automática (%1$s)</string>
+    <string name="sim_unavailable">SIM no disponible</string>
+    <string name="sim_none">No se detectó ninguna tarjeta SIM o eSIM activa</string>
+    <string name="sim_permission_needed">Autorice el permiso de Estado del Teléfono para listar y registrar cada SIM / eSIM por separado.</string>
+    <string name="sim_grant_button">Autorizar detección de SIM / eSIM</string>
     <string name="sim_locked">Selección de SIM no disponible</string>
+    <string name="sim_registered_id">ID #%1$d</string>
+    <string name="sim_not_registered">Sin registrar</string>
+    <string name="sim_inactive_skipped">La tarjeta SIM/eSIM seleccionada (%1$s) no está activa actualmente</string>
+    <string name="msg_select_at_least_one_sim">Seleccione al menos una opción de tarjeta SIM / eSIM.</string>
+
     <string name="label_language">Idioma de la aplicación</string>
     <string name="label_language_hint">El idioma se aplica al pulsar Guardar.</string>
     <string name="lang_system">Automático (idioma del teléfono)</string>
@@ -23,14 +43,17 @@
     <string name="lang_en">English</string>
     <string name="lang_fr">Français</string>
     <string name="label_auto_start">Iniciar automáticamente al encender el teléfono</string>
+    <string name="label_auto_start_hint">Inicia el servicio de pasarela automáticamente al arrancar Android. Activado de forma predeterminada.</string>
     <string name="label_notify_sent">Notificar cada SMS enviado</string>
     <string name="action_save">Guardar y registrar</string>
     <string name="action_save_only">Guardar</string>
+    <string name="action_close_settings">Cerrar</string>
 
     <!-- Status -->
     <string name="status_title">Estado del gateway</string>
     <string name="label_server">Servidor</string>
     <string name="label_device">Teléfono</string>
+    <string name="label_channels">Accesos SIM / eSIM registrados</string>
     <string name="label_token">Token del dispositivo</string>
     <string name="label_last_poll">Última comprobación</string>
     <string name="label_next_poll">Próxima comprobación</string>
@@ -51,7 +74,7 @@
     <string name="action_sync">Sincronizar ahora</string>
     <string name="action_ping">Probar conexión</string>
     <string name="action_settings">Ajustes</string>
-    <string name="action_revoke">Borrar token</string>
+    <string name="action_revoke">Borrar token(s)</string>
     <string name="action_copy">Copiar</string>
     <string name="action_copied">Copiado</string>
     <string name="action_clear_log">Borrar registro</string>
@@ -66,26 +89,26 @@
 
     <!-- Permissions -->
     <string name="perm_required_title">Permisos necesarios</string>
-    <string name="perm_required_body">La aplicación necesita permiso para enviar SMS y para mostrar la notificación persistente del servicio.</string>
+    <string name="perm_required_body">La aplicación necesita permiso para enviar SMS, leer el estado de las tarjetas SIM/eSIM y mostrar la notificación persistente del servicio.</string>
     <string name="perm_grant">Conceder</string>
-    <string name="perm_phone_title">Elegir la tarjeta SIM</string>
-    <string name="perm_phone_body">La aplicación necesita leer los datos de las tarjetas SIM para mostrarlos en el selector y así dejar elegir por cuál enviar. Sin este permiso sigue enviando por la tarjeta predeterminada del sistema.</string>
+    <string name="perm_phone_title">Detectar tarjetas SIM y eSIM</string>
+    <string name="perm_phone_body">Autorice el permiso de Estado del Teléfono para listar todas las tarjetas SIM físicas y eSIM y registrar IDs separados en su sitio web. Sin este permiso solo se puede enviar por la SIM predeterminada del sistema.</string>
     <string name="perm_battery_title">Optimización de batería</string>
-    <string name="perm_battery_body">Excluya esta aplicación de la optimización de batería para que el servicio nunca se suspenda.</string>
+    <string name="perm_battery_body">Excluya esta aplicación de la optimización de batería para que el servicio en segundo plano nunca se suspenda.</string>
     <string name="perm_battery_open">Abrir ajustes</string>
     <string name="perm_sms_blocked_title">Envío de SMS bloqueado por el sistema</string>
-    <string name="perm_sms_blocked_body">En esta versión de Android, el sistema solo permite enviar SMS desde la aplicación de mensajes predeterminada u otra aplicación de mensajes. Abra los ajustes y elija SMSAPI Gateway como aplicación de SMS predeterminada.</string>
+    <string name="perm_sms_blocked_body">En esta versión de Android, el sistema solo permite enviar SMS desde la aplicación de mensajes predeterminada. Abra los ajustes y elija SMSAPI Gateway como aplicación de SMS predeterminada.</string>
     <string name="perm_sms_blocked_open">Abrir ajustes</string>
 
     <!-- Toasts / dialogs -->
     <string name="msg_saved">Ajustes guardados.</string>
-    <string name="msg_registered">Teléfono registrado correctamente.</string>
-    <string name="msg_token_erased">Token borrado. El teléfono se registrará de nuevo.</string>
+    <string name="msg_registered">Registro iniciado para la(s) tarjeta(s) SIM/eSIM seleccionada(s).</string>
+    <string name="msg_token_erased">Token(s) borrado(s). Las tarjetas SIM/eSIM seleccionadas se registrarán de nuevo.</string>
     <string name="msg_invalid_url">Dirección del servidor no válida. Use http:// o https://</string>
     <string name="msg_invalid_key">La clave de la API no puede estar vacía.</string>
     <string name="msg_invalid_interval">El intervalo mínimo es de 15 segundos.</string>
-    <string name="confirm_revoke_title">¿Borrar el token?</string>
-    <string name="confirm_revoke_body">El teléfono dejará de estar asociado a este sitio y tendrá que registrarse de nuevo.</string>
+    <string name="confirm_revoke_title">¿Borrar token(s)?</string>
+    <string name="confirm_revoke_body">Se borrarán los tokens locales de los accesos SIM/eSIM registrados y se volverán a emitir en la próxima sincronización.</string>
     <string name="confirm_clear_title">¿Borrar el registro?</string>
     <string name="confirm_clear_body">Se borrarán todas las entradas locales de actividad.</string>
     <string name="action_cancel">Cancelar</string>
@@ -98,10 +121,11 @@
     <string name="warn_insecure_url">Aviso: la dirección usa http:// sin TLS. Las claves y los SMS viajan sin cifrar. Solo es aceptable en una red local o detrás de un proxy con HTTPS.</string>
     <string name="log_ping_ok">Conexión probada correctamente (%1$d SMS en la cola)</string>
     <string name="log_ping_fail">Error al probar la conexión: %1$s</string>
-    <string name="log_token_erased">Token borrado localmente</string>
+    <string name="log_token_erased">Token(s) borrado(s) localmente</string>
 
     <!-- Log messages -->
     <string name="log_registered">Teléfono registrado en el servidor</string>
+    <string name="log_registered_channel">Registrado %1$s en el servidor (ID #%2$d)</string>
     <string name="log_token_rejected">El servidor rechazó el token: volviendo a registrar</string>
     <string name="log_send_timeout">El módem no respondió a tiempo</string>
     <string name="log_send_ok">SMS entregado al módem (%1$d parte(s) vía %2$s)</string>

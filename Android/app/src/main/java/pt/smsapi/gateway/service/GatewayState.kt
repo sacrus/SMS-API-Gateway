@@ -8,6 +8,14 @@ object GatewayState {
 
     enum class Phase { DISABLED, STARTING, IDLE, POLLING, SENDING, OK, ERROR }
 
+    data class ChannelInfo(
+        val subscriptionId: Int,
+        val label: String,
+        val serverDeviceId: Int = 0,
+        val pending: Int = 0,
+        val error: String? = null
+    )
+
     data class Status(
         val running: Boolean = false,
         val phase: Phase = Phase.DISABLED,
@@ -17,7 +25,8 @@ object GatewayState {
         val sentThisCycle: Int = 0,
         val totalSent: Int = 0,
         val lastError: String? = null,
-        val registered: Boolean = false
+        val registered: Boolean = false,
+        val channels: List<ChannelInfo> = emptyList()
     )
 
     private val _status = MutableStateFlow(Status())

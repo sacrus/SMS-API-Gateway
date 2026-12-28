@@ -31,11 +31,13 @@ import pt.smsapi.gateway.net.ApiException
 import pt.smsapi.gateway.net.QueuedSms
 import pt.smsapi.gateway.sms.SmsResult
 import pt.smsapi.gateway.sms.SmsSender
+import java.util.concurrent.atomic.AtomicBoolean
 
 class SmsGatewayService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val cycleLock = Mutex()
+    private val forceRegisterNext = AtomicBoolean(false)
     private val sender by lazy { SmsSender(this) }
 
     private var loopJob: Job? = null
@@ -56,13 +58,16 @@ class SmsGatewayService : Service() {
             return START_NOT_STICKY
         }
 
+        if (intent?.action == ACTION_FORCE_REGISTER) {
+            forceRegisterNext.set(true)
+        }
+
         startForegroundWith(getString(R.string.notif_text_ready))
         GatewayState.update { it.copy(running = true, phase = GatewayState.Phase.STARTING) }
 
         if (loopJob?.isActive != true) {
             loopJob = scope.launch { loop() }
-        }
-        if (intent?.action == ACTION_POLL_NOW) {
+        } else if (intent?.action == ACTION_POLL_NOW || intent?.action == ACTION_FORCE_REGISTER) {
             scope.launch { runCycle() }
         }
         return START_STICKY
@@ -107,71 +112,149 @@ class SmsGatewayService : Service() {
                 return
             }
 
+            val forceRegister = forceRegisterNext.getAndSet(false)
             val simOptions = Sims.active(this)
-            val subscriptionId = Settings.subscriptionId(this)
-            val simLabel = Sims.labelFor(simOptions, subscriptionId)
+            val hasSimPerm = Sims.hasPermission(this)
+            val subscriptions = Settings.selectedSubscriptions(this)
+            val baseDeviceName = Settings.deviceName(this)
 
-            var token = Settings.deviceToken(this)
-            if (token.isNullOrBlank()) {
-                GatewayState.setPhase(GatewayState.Phase.POLLING)
-                val response = ApiClient(server, apiKey, null).register(
-                    deviceName = Settings.deviceName(this),
-                    installId = Settings.installId(this),
-                    manufacturer = Build.MANUFACTURER ?: "Android",
-                    model = Build.MODEL ?: "device",
-                    osVersion = Build.VERSION.RELEASE ?: "?",
-                    simLabel = simLabel
-                )
-                token = response.getString("device_token")
-                Settings.setDeviceToken(this, token)
-                applyServerOverrides(response)
-                GatewayState.update { it.copy(registered = true) }
-                db.add(Level.INFO, getString(R.string.log_registered))
-            }
-
-            val client = ApiClient(server, apiKey, token)
+            val channelStatuses = ArrayList<GatewayState.ChannelInfo>(subscriptions.size)
+            var totalPending = 0
+            var totalAckedThisCycle = 0
+            var anyRegistered = false
+            val errors = ArrayList<String>()
 
             GatewayState.setPhase(GatewayState.Phase.POLLING)
-            val heartbeat = client.heartbeat(simLabel)
-            applyServerOverrides(heartbeat)
-            val pendingBefore = heartbeat.optInt("pending", 0)
 
-            val queue = client.poll(Settings.maxPerPoll(this))
-            val acknowledged = ArrayList<Long>(queue.size)
+            for (subscriptionId in subscriptions) {
+                val simOption = Sims.find(simOptions, subscriptionId)
+                val simLabel = Sims.labelFor(this, simOptions, subscriptionId)
 
-            for (message in queue) {
-                GatewayState.setPhase(GatewayState.Phase.SENDING)
-                val result = dispatch(message, subscriptionId)
-                acknowledged += handleResult(client, message, result, simLabel)
+                // If a specific SIM/eSIM card was selected, ensure it is currently active
+                // before claiming messages meant for that card.
+                if (subscriptionId != Sims.AUTO_SUBSCRIPTION_ID && hasSimPerm && simOption == null) {
+                    val msg = getString(R.string.sim_inactive_skipped, simLabel)
+                    errors += msg
+                    channelStatuses += GatewayState.ChannelInfo(
+                        subscriptionId = subscriptionId,
+                        label = simLabel,
+                        serverDeviceId = Settings.serverDeviceIdFor(this, subscriptionId),
+                        pending = 0,
+                        error = msg
+                    )
+                    continue
+                }
+
+                try {
+                    var token = Settings.deviceTokenFor(this, subscriptionId)
+                    if (forceRegister || token.isNullOrBlank()) {
+                        val response = ApiClient(server, apiKey, null).register(
+                            deviceName = Settings.deviceNameFor(baseDeviceName, subscriptionId, simOptions),
+                            installId = Settings.installIdFor(this, subscriptionId),
+                            manufacturer = Build.MANUFACTURER ?: "Android",
+                            model = Build.MODEL ?: "device",
+                            osVersion = Build.VERSION.RELEASE ?: "?",
+                            simLabel = simLabel
+                        )
+                        token = response.getString("device_token")
+                        val serverId = response.optInt("device_id", 0)
+                        Settings.setDeviceTokenFor(this, subscriptionId, token)
+                        Settings.setServerDeviceIdFor(this, subscriptionId, serverId)
+                        applyServerOverrides(response)
+                        db.add(
+                            Level.INFO,
+                            if (serverId > 0) getString(R.string.log_registered_channel, simLabel, serverId)
+                            else getString(R.string.log_registered)
+                        )
+                    }
+
+                    anyRegistered = true
+                    val client = ApiClient(server, apiKey, token)
+
+                    val heartbeat = client.heartbeat(simLabel)
+                    applyServerOverrides(heartbeat)
+                    val serverId = heartbeat.optInt("device_id", Settings.serverDeviceIdFor(this, subscriptionId))
+                    if (serverId > 0) {
+                        Settings.setServerDeviceIdFor(this, subscriptionId, serverId)
+                    }
+                    val pendingBefore = heartbeat.optInt("pending", 0)
+
+                    val queue = client.poll(Settings.maxPerPoll(this))
+                    val acknowledged = ArrayList<Long>(queue.size)
+
+                    for (message in queue) {
+                        GatewayState.setPhase(GatewayState.Phase.SENDING)
+                        val result = dispatch(message, subscriptionId)
+                        val ackId = handleResult(client, message, result, simLabel)
+                        if (ackId > 0L) acknowledged += ackId
+                    }
+                    if (acknowledged.isNotEmpty()) {
+                        client.ack(acknowledged)
+                    }
+
+                    val remaining = (pendingBefore - queue.size).coerceAtLeast(0)
+                    totalPending += remaining
+                    totalAckedThisCycle += acknowledged.size
+
+                    channelStatuses += GatewayState.ChannelInfo(
+                        subscriptionId = subscriptionId,
+                        label = simLabel,
+                        serverDeviceId = serverId,
+                        pending = remaining,
+                        error = null
+                    )
+                } catch (e: ApiException) {
+                    if (e.code == "device_revoked" || e.code == "device_not_found") {
+                        Settings.clearDeviceTokenFor(this, subscriptionId)
+                        db.add(Level.WARN, "$simLabel: ${getString(R.string.log_token_rejected)}")
+                    }
+                    val errText = "$simLabel — ${e.code}: ${e.message}"
+                    errors += errText
+                    db.add(Level.ERROR, "API $errText")
+                    channelStatuses += GatewayState.ChannelInfo(
+                        subscriptionId = subscriptionId,
+                        label = simLabel,
+                        serverDeviceId = Settings.serverDeviceIdFor(this, subscriptionId),
+                        pending = 0,
+                        error = "${e.code}: ${e.message}"
+                    )
+                } catch (e: Exception) {
+                    val reason = e.message ?: e.javaClass.simpleName
+                    val errText = "$simLabel — $reason"
+                    errors += errText
+                    db.add(Level.ERROR, errText)
+                    channelStatuses += GatewayState.ChannelInfo(
+                        subscriptionId = subscriptionId,
+                        label = simLabel,
+                        serverDeviceId = Settings.serverDeviceIdFor(this, subscriptionId),
+                        pending = 0,
+                        error = reason
+                    )
+                }
             }
-            if (acknowledged.isNotEmpty()) {
-                client.ack(acknowledged)
+
+            val combinedError = errors.takeIf { it.isNotEmpty() }?.joinToString("\n")
+            val finalPhase = if (combinedError != null && !anyRegistered) {
+                GatewayState.Phase.ERROR
+            } else if (combinedError != null && channelStatuses.all { it.error != null }) {
+                GatewayState.Phase.ERROR
+            } else {
+                GatewayState.Phase.OK
             }
 
-            val remaining = (pendingBefore - queue.size).coerceAtLeast(0)
             GatewayState.update {
                 it.copy(
-                    phase = GatewayState.Phase.OK,
+                    phase = finalPhase,
                     lastPollAt = System.currentTimeMillis(),
-                    lastError = null,
-                    pending = remaining,
-                    sentThisCycle = acknowledged.size,
-                    totalSent = it.totalSent + acknowledged.size,
-                    registered = true
+                    lastError = combinedError,
+                    pending = totalPending,
+                    sentThisCycle = totalAckedThisCycle,
+                    totalSent = it.totalSent + totalAckedThisCycle,
+                    registered = anyRegistered,
+                    channels = channelStatuses
                 )
             }
             updateNotification(getString(R.string.notif_text_ready))
-        } catch (e: ApiException) {
-            if (e.code == "device_revoked" || e.code == "device_not_found") {
-                Settings.clearDeviceToken(this)
-                db.add(Level.WARN, getString(R.string.log_token_rejected))
-            }
-            GatewayState.setError("${e.code}: ${e.message}")
-            db.add(Level.ERROR, "API ${e.code}: ${e.message}")
-        } catch (e: Exception) {
-            val reason = e.message ?: e.javaClass.simpleName
-            GatewayState.setError(reason)
-            db.add(Level.ERROR, reason)
         } finally {
             wakeLock?.let { if (it.isHeld) it.release() }
             cycleLock.unlock()
@@ -296,6 +379,7 @@ class SmsGatewayService : Service() {
     companion object {
         const val ACTION_STOP = "pt.smsapi.gateway.action.STOP"
         const val ACTION_POLL_NOW = "pt.smsapi.gateway.action.POLL_NOW"
+        const val ACTION_FORCE_REGISTER = "pt.smsapi.gateway.action.FORCE_REGISTER"
 
         private const val SEND_TIMEOUT_MS = 90_000L
         private const val WAKE_LOCK_MS = 120_000L
@@ -305,6 +389,13 @@ class SmsGatewayService : Service() {
             ContextCompat.startForegroundService(
                 context,
                 Intent(context, SmsGatewayService::class.java)
+            )
+        }
+
+        fun registerAndStart(context: Context) {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, SmsGatewayService::class.java).setAction(ACTION_FORCE_REGISTER)
             )
         }
 

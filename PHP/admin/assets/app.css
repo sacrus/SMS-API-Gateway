@@ -189,6 +189,16 @@ textarea, select {
 }
 /* Os tipos que ficam de fora acima mantem-se com o tamanho do conteudo. */
 input[type=checkbox], input[type=radio] { width: auto; }
+input[type=file] {
+    width: 100%;
+    padding: 8px 10px;
+    background: var(--bg);
+    border: 1px dashed var(--line);
+    border-radius: 8px;
+    color: var(--muted);
+    font: inherit;
+    font-size: 13px;
+}
 textarea { resize: vertical; }
 input:focus, textarea:focus, select:focus { outline: 2px solid var(--brand-dark); outline-offset: 0; }
 

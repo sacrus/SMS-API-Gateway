@@ -6,12 +6,14 @@ require_once dirname(__DIR__) . '/src/bootstrap.php';
 require_once __DIR__ . '/Admin.php';
 
 use SmsApi\Admin\Admin;
-use SmsApi\App;
 use SmsApi\ApiException;
+use SmsApi\App;
+use SmsApi\Backup;
 use SmsApi\Config;
+use SmsApi\Crypto;
+use SmsApi\Installer;
 use SmsApi\MailException;
 use SmsApi\SecurityCheck;
-use SmsApi\Queue;
 
 Admin::start();
 Admin::requireLogin();
@@ -27,6 +29,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 Admin::checkCsrf();
 
 $db = App::db();
+$db->migrate();
 $queue = App::queue();
 $do = (string) ($_POST['do'] ?? '');
 $id = (int) ($_POST['id'] ?? 0);
@@ -118,7 +121,7 @@ try {
             $settings['rate_limit'] = max(0, min(10000, (int) ($_POST['rate_limit'] ?? 120)));
             $settings['online_threshold'] = max(60, min(86400, (int) ($_POST['online_threshold'] ?? 300)));
             writeConfigWithSettings($settings);
-            Admin::flash('Definições guardadas. Os telefone recebem os novos valores na próxima verificação.');
+            Admin::flash('Definições guardadas. Os telefones recebem os novos valores na próxima verificação.');
             Admin::redirect('index.php?tab=definicoes');
 
         case 'rotate_key':
@@ -135,8 +138,107 @@ try {
             $config['settings']['rotate_all_tokens_at'] = time();
             writeConfig($config);
             $db->exec('DELETE FROM devices');
-            Admin::flash('Chave da API rodada. Todos os telefone foram removidos e terão de se registar de novo.');
+            Admin::flash('Chave da API rodada. Todos os telefones foram removidos e terão de se registar de novo.');
             Admin::redirect('index.php?tab=definicoes');
+
+        // ------------------------- encriptação da BD, resumo de chaves e backups
+        case 'dismiss_db_key_notice':
+            clearDbKeyAutogenNotice();
+            Admin::flash('Aviso de nova chave de encriptação fechado.');
+            Admin::redirect('index.php?tab=definicoes');
+
+        case 'export_keys':
+            requireCurrentAdminPassword((string) ($_POST['current_password'] ?? ''));
+            clearDbKeyAutogenNotice();
+
+            $config = App::config();
+            $summary = Installer::formatKeySummary($config);
+            $mode = (string) ($_POST['mode'] ?? 'reveal');
+
+            if ($mode === 'download') {
+                header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+                header('Pragma: no-cache');
+                header('Content-Type: text/plain; charset=utf-8');
+                header('Content-Disposition: attachment; filename="smsapi-gateway-chaves.txt"');
+                header('Content-Length: ' . strlen($summary));
+                echo $summary;
+                exit;
+            }
+
+            Admin::showKeysOnce([
+                'db_key' => (string) ($config['db_key'] ?? ''),
+                'api_key' => (string) ($config['api_key'] ?? ''),
+                'fingerprint' => App::crypto()->fingerprint(),
+                'summary' => $summary,
+            ]);
+            Admin::flash('Chaves reveladas abaixo para esta visualização. Guarde-as num local seguro.');
+            Admin::redirect('index.php?tab=definicoes#encriptacao-db');
+
+        case 'backup_export':
+            $bytes = Backup::export($db, App::crypto());
+            $filename = 'smsapi-backup-' . date('Ymd-His') . '.smsbak';
+
+            header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+            header('Pragma: no-cache');
+            header('Content-Type: application/octet-stream');
+            header('Content-Disposition: attachment; filename="' . $filename . '"');
+            header('Content-Length: ' . strlen($bytes));
+            echo $bytes;
+            exit;
+
+        case 'backup_restore':
+            if (empty($_POST['confirm_replace'])) {
+                throw ApiException::badRequest(
+                    'Confirme a caixa de verificação para substituir os dados atuais pelo backup.',
+                    'confirm_required'
+                );
+            }
+            requireCurrentAdminPassword((string) ($_POST['current_password'] ?? ''));
+
+            $rawBytes = Backup::readUploadedBytes($_FILES['backup_file'] ?? null);
+            $customBackupKey = trim((string) ($_POST['backup_db_key'] ?? ''));
+            $targetCrypto = App::crypto();
+            $backupCrypto = $customBackupKey !== '' ? Crypto::fromKey($customBackupKey) : $targetCrypto;
+
+            // 1. Valida o backup e a chave antes de gravar cópia preventiva ou tocar na BD.
+            Backup::decryptAndValidate($rawBytes, $backupCrypto);
+
+            // 2. Cópia de segurança automática do estado atual em storage/.
+            $safetyFile = Backup::saveSafetyBackup($db, $targetCrypto, SMSAPI_ROOT . '/storage');
+
+            // 3. Restaura todas as tabelas atomicamente, re-encriptando com a chave do servidor.
+            $restored = Backup::restore(
+                $db,
+                $targetCrypto,
+                $rawBytes,
+                $customBackupKey !== '' ? $customBackupKey : null
+            );
+
+            $usersRepo = App::users();
+            $usersRepo->ensureBootstrap(App::config());
+
+            $counts = $restored['counts'];
+            $msg = sprintf(
+                'Base de dados restaurada com sucesso (%d conta(s), %d telefone(s), %d chave(s), %d SMS). Cópia preventiva guardada em storage/%s.',
+                (int) ($counts['admin_users'] ?? 0),
+                (int) ($counts['devices'] ?? 0),
+                (int) ($counts['queue_keys'] ?? 0),
+                (int) ($counts['sms_queue'] ?? 0),
+                $safetyFile
+            );
+
+            $actingId = Admin::currentUserId();
+            $stillValid = $actingId > 0 ? $usersRepo->find($actingId) : null;
+            if ($stillValid !== null && (int) $stillValid['is_active'] === 1) {
+                $_SESSION['admin_user'] = (string) $stillValid['username'];
+                Admin::flash($msg);
+                Admin::redirect('index.php?tab=definicoes#backup-db');
+            }
+
+            Admin::logout();
+            Admin::start();
+            Admin::flash($msg . ' Inicie sessão com uma conta do backup restaurado.');
+            Admin::redirect('login.php');
 
         // ------------------------------------------------- utilizadores
         case 'create_user':
@@ -147,7 +249,7 @@ try {
                 (string) ($_POST['phone'] ?? ''),
                 (string) ($_POST['display_name'] ?? '')
             );
-            Admin::flash("Conta criada. Já pode entrar no painel com as credenciais indicadas.");
+            Admin::flash('Conta criada. Já pode entrar no painel com as credenciais indicadas.');
             Admin::redirect('index.php?tab=utilizadores&edit_user=' . $novoId);
 
         case 'update_user':
@@ -221,10 +323,8 @@ try {
             Admin::flash('Email de teste enviado para ' . $destino . '. Verifique a pasta de spam.');
             Admin::redirect('index.php?tab=email');
 
-// ------------------------------------------------- esconder o aviso
+        // ------------------------------------------------- esconder o aviso
         case 'security_check_dismiss':
-            // O administrador diz que já confirmou a protecção. A dispensa fica
-            // presa ao estado em que foi dada: se a situação mudar, o aviso volta.
             try {
                 SecurityCheck::dispensar();
                 Admin::flash('Aviso escondido. Se a situação mudar, volta a aparecer.');
@@ -233,13 +333,10 @@ try {
             }
             Admin::redirect('index.php?tab=painel');
 
-// ------------------------------------------------- verificar seguranca
+        // ------------------------------------------------- verificar seguranca
         case 'security_check':
-            // A verificação lê a configuração em disco, por isso é instantânea e
-            // pode correr em qualquer momento. Este botão existe para o
-            // administrador confirmar depois de mexer no servidor.
             $r = SecurityCheck::verificar();
-            Admin::flash($r['mensagem'], $r['tipo'] === 'error' ? 'error' : ($r['tipo'] === 'warn' ? 'ok' : 'ok'));
+            Admin::flash($r['mensagem'], $r['tipo'] === 'error' ? 'error' : 'ok');
             Admin::redirect('index.php?tab=painel');
 
         default:
@@ -247,8 +344,6 @@ try {
             Admin::redirect('index.php');
     }
 } catch (ApiException $e) {
-    // Erros previstos (nome em uso, senha curta, contacto inválido): a
-    // mensagem é para o administrador e não expõe detalhes internos.
     Admin::flash($e->getMessage(), 'error');
     Admin::redirect(refererTab($do));
 } catch (MailException $e) {
@@ -256,15 +351,46 @@ try {
     Admin::redirect('index.php?tab=email');
 } catch (Throwable $e) {
     Admin::flash('Erro: ' . $e->getMessage(), 'error');
-    Admin::redirect('index.php');
+    Admin::redirect(refererTab($do));
 }
 
 /** Volta ao separador certo depois de um erro, em vez de sempre ao painel. */
 function refererTab(string $do): string
 {
-    return str_starts_with($do, 'mail_') || $do === 'test_mail'
-        ? 'index.php?tab=email'
-        : 'index.php?tab=utilizadores';
+    if (str_starts_with($do, 'mail_') || $do === 'test_mail') {
+        return 'index.php?tab=email';
+    }
+    if (in_array($do, ['export_keys', 'backup_export', 'backup_restore', 'settings', 'rotate_key', 'dismiss_db_key_notice'], true)) {
+        return 'index.php?tab=definicoes';
+    }
+    if (str_ends_with($do, '_user')) {
+        return 'index.php?tab=utilizadores';
+    }
+    if (str_ends_with($do, '_key')) {
+        return 'index.php?tab=chaves';
+    }
+    return 'index.php';
+}
+
+function requireCurrentAdminPassword(string $password): void
+{
+    if ($password === '') {
+        throw ApiException::badRequest('Introduza a sua palavra-passe atual para confirmar esta operação.', 'missing_password');
+    }
+    $user = App::ensureUsers()->find(Admin::currentUserId());
+    if ($user === null || !password_verify($password, (string) $user['password_hash'])) {
+        usleep(300_000);
+        throw ApiException::forbidden('Palavra-passe atual incorreta.', 'invalid_password');
+    }
+}
+
+function clearDbKeyAutogenNotice(): void
+{
+    $config = App::config();
+    if (!empty($config['app']['db_key_autogen_notice'])) {
+        unset($config['app']['db_key_autogen_notice']);
+        writeConfig($config);
+    }
 }
 
 function writeConfigWithSettings(array $settings): void
@@ -276,13 +402,5 @@ function writeConfigWithSettings(array $settings): void
 
 function writeConfig(array $config): void
 {
-    $path = Config::path();
-    $tmp = $path . '.tmp';
-    if (file_put_contents($tmp, Config::export($config), LOCK_EX) === false) {
-        throw new RuntimeException("Não foi possível escrever {$path}. Verifique as permissões da pasta.");
-    }
-    if (!rename($tmp, $path)) {
-        @unlink($tmp);
-        throw new RuntimeException("Não foi possível substituir {$path}.");
-    }
+    Installer::write($config);
 }

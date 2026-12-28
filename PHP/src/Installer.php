@@ -37,6 +37,12 @@ final class Installer
                 'fatal' => true,
             ],
             [
+                'label' => 'Extensão OpenSSL (AES-256)',
+                'value' => extension_loaded('openssl') ? ('carregada · ' . Crypto::activeCipher()) : 'em falta',
+                'ok' => extension_loaded('openssl'),
+                'fatal' => true,
+            ],
+            [
                 'label' => 'Extensão PDO',
                 'value' => extension_loaded('pdo') ? 'carregada' : 'em falta',
                 'ok' => extension_loaded('pdo'),
@@ -310,11 +316,11 @@ final class Installer
     }
 
     /** Connects, creates the schema and throws a readable error on failure. */
-    public static function testDatabase(array $dbConfig): void
+    public static function testDatabase(array $dbConfig, ?Crypto $crypto = null): void
     {
         try {
-            $handle = Database::connect($dbConfig);
-            $handle->migrate();
+            $handle = Database::connect($dbConfig, $crypto);
+            $handle->migrate($crypto);
             $handle->run('SELECT 1');
         } catch (\PDOException $e) {
             if ($dbConfig['driver'] === 'mysql') {
@@ -360,17 +366,31 @@ final class Installer
         return $key;
     }
 
+    public static function normalizeDbKey(string $mode, string $custom = ''): string
+    {
+        if ($mode !== 'custom') {
+            return Crypto::generateKey();
+        }
+
+        return Crypto::formatKey($custom);
+    }
+
     public static function buildConfig(
         array $dbConfig,
         string $adminUser,
         string $adminHash,
         string $apiKey,
         string $baseUrl,
-        string $timezone = 'Europe/Lisbon'
+        string $timezone = 'Europe/Lisbon',
+        ?string $dbKey = null
     ): array {
         if (!in_array($timezone, timezone_identifiers_list(), true)) {
             $timezone = 'Europe/Lisbon';
         }
+
+        $resolvedDbKey = ($dbKey !== null && trim($dbKey) !== '')
+            ? Crypto::formatKey($dbKey)
+            : Crypto::generateKey();
 
         return [
             'app' => [
@@ -379,6 +399,7 @@ final class Installer
             ],
             'timezone' => $timezone,
             'db' => $dbConfig,
+            'db_key' => $resolvedDbKey,
             'api_key' => $apiKey,
             'admin_user' => $adminUser,
             'admin_hash' => $adminHash,
@@ -411,19 +432,117 @@ final class Installer
         ];
     }
 
-    public static function write(array $config): string
+    /**
+     * Formata o resumo completo das chaves do gateway para exportação (.txt).
+     */
+    public static function formatKeySummary(array $config, ?string $gatewayBaseUrl = null): string
+    {
+        $publicUrl = rtrim((string) ($config['public_base_url'] ?? ''), '/');
+        if ($gatewayBaseUrl === null || $gatewayBaseUrl === '') {
+            $gatewayBaseUrl = str_ends_with($publicUrl, '/public')
+                ? substr($publicUrl, 0, -strlen('/public'))
+                : $publicUrl;
+        }
+        $gatewayBaseUrl = rtrim($gatewayBaseUrl, '/');
+
+        $adminUrl = $gatewayBaseUrl !== '' ? ($gatewayBaseUrl . '/admin/') : 'admin/';
+        $apiUrl = $publicUrl !== '' ? ($publicUrl . '/') : 'public/';
+        $cronUrl = (string) ($config['settings']['cron_url'] ?? ($gatewayBaseUrl !== '' ? $gatewayBaseUrl . '/cron/maintain.php' : 'cron/maintain.php'));
+
+        $dbConfig = (array) ($config['db'] ?? []);
+        $driver = (string) ($dbConfig['driver'] ?? 'sqlite');
+        $dbTarget = $driver === 'sqlite'
+            ? (string) ($dbConfig['sqlite_path'] ?? '')
+            : sprintf(
+                '%s@%s:%d/%s',
+                (string) ($dbConfig['user'] ?? ''),
+                (string) ($dbConfig['host'] ?? 'localhost'),
+                (int) ($dbConfig['port'] ?? 3306),
+                (string) ($dbConfig['name'] ?? '')
+            );
+
+        $dbKey = (string) ($config['db_key'] ?? '');
+        $fingerprint = '—';
+        if ($dbKey !== '') {
+            try {
+                $fingerprint = Crypto::fromKey($dbKey)->fingerprint();
+            } catch (\Throwable) {
+                $fingerprint = 'inválida';
+            }
+        }
+
+        $installedAt = (string) ($config['app']['installed_at'] ?? date('c'));
+        $adminUser = (string) ($config['admin_user'] ?? 'admin');
+        $apiKey = (string) ($config['api_key'] ?? '');
+        $cipher = Crypto::activeCipher();
+
+        $lines = [
+            '========================================================================',
+            'SMSAPI GATEWAY — RESUMO CONFIDENCIAL DE CHAVES E INSTALAÇÃO',
+            '========================================================================',
+            'Gerado em            : ' . date('Y-m-d H:i:s T'),
+            'Versão do gateway    : ' . (string) ($config['app']['version'] ?? SMSAPI_VERSION),
+            'Data de instalação   : ' . $installedAt,
+            'Fuso horário         : ' . (string) ($config['timezone'] ?? 'Europe/Lisbon'),
+            '',
+            '--- ENDEREÇOS ----------------------------------------------------------',
+            'Painel administração : ' . $adminUrl,
+            'API pública (Android): ' . $apiUrl,
+            'Cron de manutenção   : ' . $cronUrl,
+            '',
+            '--- CONTA DE ADMINISTRADOR ---------------------------------------------',
+            'Utilizador inicial   : ' . $adminUser,
+            'Palavra-passe        : (a que definiu na instalação; guardada apenas como hash)',
+            '',
+            '--- CHAVE MESTRA DA API (TELEMÓVEL ANDROID) ----------------------------',
+            'api_key              : ' . $apiKey,
+            '',
+            '--- CHAVE DE ENCRIPTAÇÃO DA BASE DE DADOS (AES-256) --------------------',
+            'Cifra ativa          : ' . $cipher . ' (subchaves HKDF-SHA256)',
+            'Impressão digital    : ' . $fingerprint,
+            'db_key               : ' . $dbKey,
+            '',
+            '--- BASE DE DADOS ------------------------------------------------------',
+            'Motor                : ' . $driver,
+            'Destino              : ' . $dbTarget,
+            '',
+            '========================================================================',
+            'AVISO IMPORTANTE DE SEGURANÇA:',
+            '1. Guarde este ficheiro num cofre de palavras-passe ou suporte seguro',
+            '   fora do servidor web.',
+            '2. Sem a chave "db_key" acima NÃO é possível desencriptar os dados',
+            '   sensíveis da base de dados nem restaurar backups (.smsbak).',
+            '3. Apague o ficheiro install.php do servidor imediatamente.',
+            '========================================================================',
+            '',
+        ];
+
+        return implode("\r\n", $lines);
+    }
+
+    public static function write(array $config, bool $resetApp = true): string
     {
         $path = Config::path();
-        $tmp = $path . '.tmp';
+        $tmp = $path . '.tmp.' . bin2hex(random_bytes(4));
 
         if (file_put_contents($tmp, Config::export($config), LOCK_EX) === false) {
             throw new \RuntimeException("Não foi possível escrever {$path}. Verifique as permissões da pasta.");
         }
-        if (!rename($tmp, $path)) {
+        if (!@rename($tmp, $path)) {
+            if (!@copy($tmp, $path)) {
+                @unlink($tmp);
+                throw new \RuntimeException("Não foi possível substituir {$path}.");
+            }
             @unlink($tmp);
-            throw new \RuntimeException("Não foi possível substituir {$path}.");
         }
         @chmod($path, 0640);
+
+        if (function_exists('opcache_invalidate')) {
+            @opcache_invalidate($path, true);
+        }
+        if ($resetApp) {
+            App::reset();
+        }
 
         return $path;
     }

@@ -5,8 +5,8 @@ DirectoryIndex index.php
 <IfModule mod_rewrite.c>
     RewriteEngine On
 
-    # Nunca servir a base de dados SQLite directamente.
-    RewriteRule ^public/.*\.(sqlite|sqlite3|db|log|ini)$ - [F,L]
+    # Nunca servir a base de dados SQLite ou ficheiros de backup directamente.
+    RewriteRule ^public/.*\.(sqlite|sqlite3|db|log|ini|smsbak)$ - [F,L]
 
     # Raiz do gateway -> painel de administracao.
     RewriteRule ^$ admin/ [L]
@@ -19,7 +19,7 @@ DirectoryIndex index.php
 # durante a instalacao. Depois de instalada, apague-o (o painel da-installacao
 # mostra o endereco exacto) ou o proprio install.php recusa-se a correr
 # porque config.php ja existe.
-<FilesMatch "^(config\.php(\.(bak|old|orig|tmp))?|\.htaccess|.*\.(jks|keystore|p12|pem))$">
+<FilesMatch "^(config\.php(\.(bak|old|orig|tmp|keylock))?|\.htaccess|.*\.(jks|keystore|p12|pem|smsbak))$">
     <IfModule mod_authz_core.c>
         Require all denied
     </IfModule>
