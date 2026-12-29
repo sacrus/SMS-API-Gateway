@@ -792,7 +792,7 @@ $restoreSummary = $data['restore_summary'] ?? null;
             ? ('sqlite · ' . (string) ($dbInfo['sqlite_path'] ?? ''))
             : sprintf('mysql · %s@%s:%d/%s', (string) ($dbInfo['user'] ?? ''), (string) ($dbInfo['host'] ?? ''), (int) ($dbInfo['port'] ?? 3306), (string) ($dbInfo['name'] ?? ''));
         $fpFinal = Crypto::fromKey((string) $installed['db_key'])->fingerprint();
-        $summaryTxt = Installer::formatKeySummary($installed, $baseUrl);
+        $summaryTxt = Installer::formatKeySummary($installed, $baseUrl, Installer::detectLanguage());
         $restoredCounts = $data['restored_counts'] ?? null;
         ?>
         <section class="card">
@@ -818,6 +818,7 @@ $restoreSummary = $data['restore_summary'] ?? null;
             </div>
 
             <textarea id="installSummaryRaw" hidden><?= esc_html($summaryTxt) ?></textarea>
+            <?= Translate::keySummaryPayload($installed, $baseUrl, 'installSummary') ?>
 
             <p class="muted">1. Endereço do painel de administração</p>
             <code class="block"><?= esc_html($adminUrl) ?></code>
@@ -885,10 +886,19 @@ function fillRandomDbKey() {
     if (customRadio) customRadio.checked = true;
 }
 
-function downloadSummaryTxt() {
+function currentInstallSummaryTxt() {
+    if (window.SmsApiSummary && typeof window.SmsApiSummary.build === 'function') {
+        const built = window.SmsApiSummary.build('installSummary');
+        if (built) return built;
+    }
     const el = document.getElementById('installSummaryRaw');
-    if (!el) return;
-    const blob = new Blob([el.value], { type: 'text/plain;charset=utf-8' });
+    return el ? el.value : '';
+}
+
+function downloadSummaryTxt() {
+    const text = currentInstallSummaryTxt();
+    if (!text) return;
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -900,18 +910,22 @@ function downloadSummaryTxt() {
 }
 
 function copySummaryTxt() {
+    const text = currentInstallSummaryTxt();
     const el = document.getElementById('installSummaryRaw');
     const btn = document.getElementById('copySummaryBtn');
-    if (!el) return;
+    if (!text) return;
     const done = () => {
         if (!btn) return;
         const orig = btn.textContent;
-        btn.textContent = 'Resumo copiado!';
+        btn.textContent = (window.SmsApiSummary && typeof window.SmsApiSummary.copiedLabel === 'function')
+            ? window.SmsApiSummary.copiedLabel('installSummary')
+            : 'Resumo copiado!';
         setTimeout(() => { btn.textContent = orig; }, 2200);
     };
     if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(el.value).then(done);
-    } else {
+        navigator.clipboard.writeText(text).then(done);
+    } else if (el) {
+        el.value = text;
         el.hidden = false;
         el.select();
         document.execCommand('copy');

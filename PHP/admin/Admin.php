@@ -136,7 +136,7 @@ final class Admin
     /**
      * Guarda na sessão, para uma única visualização, o resumo das chaves de instalação.
      *
-     * @param array{db_key:string, api_key:string, fingerprint:string, summary:string} $payload
+     * @param array{db_key:string, api_key:string, fingerprint:string, summary:string, summary_data?:array<string,mixed>} $payload
      */
     public static function showKeysOnce(array $payload): void
     {
@@ -146,7 +146,7 @@ final class Admin
     /**
      * Lê e apaga imediatamente da sessão o resumo de chaves revelado.
      *
-     * @return array{db_key:string, api_key:string, fingerprint:string, summary:string}|null
+     * @return array{db_key:string, api_key:string, fingerprint:string, summary:string, summary_data?:array<string,mixed>}|null
      */
     public static function takeRevealedKeys(): ?array
     {

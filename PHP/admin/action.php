@@ -152,7 +152,9 @@ try {
             clearDbKeyAutogenNotice();
 
             $config = App::config();
-            $summary = Installer::formatKeySummary($config);
+            $exportLang = Installer::detectLanguage((string) ($_POST['lang'] ?? ''));
+            $postedLabels = Installer::parsePostedLabels($_POST['i18n_labels'] ?? null);
+            $summary = Installer::formatKeySummary($config, null, $exportLang, $postedLabels);
             $mode = (string) ($_POST['mode'] ?? 'reveal');
 
             if ($mode === 'download') {
@@ -170,6 +172,7 @@ try {
                 'api_key' => (string) ($config['api_key'] ?? ''),
                 'fingerprint' => App::crypto()->fingerprint(),
                 'summary' => $summary,
+                'summary_data' => Installer::keySummaryData($config),
             ]);
             Admin::flash('Chaves reveladas abaixo para esta visualização. Guarde-as num local seguro.');
             Admin::redirect('index.php?tab=definicoes#encriptacao-db');

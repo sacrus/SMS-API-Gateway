@@ -1051,6 +1051,7 @@ $apiBaseUrl = rtrim((string) (App::config()['public_base_url'] ?? ''), '/') . '/
                         <p class="hint" style="margin:8px 0 2px">Chave mestra da API (<code>api_key</code>):</p>
                         <code class="key-reveal"><?= Admin::e((string) $revealedKeys['api_key']) ?></code>
                         <textarea id="adminKeySummaryRaw" hidden><?= Admin::e((string) $revealedKeys['summary']) ?></textarea>
+                        <?= SmsApi\Translate::keySummaryPayloadFromData((array) ($revealedKeys['summary_data'] ?? []), 'adminKeySummary') ?>
                         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
                             <button type="button" class="small primary" onclick="downloadAdminKeySummary()">Descarregar resumo (.txt)</button>
                             <button type="button" class="small" id="copyAdminKeysBtn" onclick="copyAdminKeySummary()">Copiar resumo</button>
@@ -1061,6 +1062,9 @@ $apiBaseUrl = rtrim((string) (App::config()['public_base_url'] ?? ''), '/') . '/
                 <form method="post" action="action.php" style="margin-top:16px">
                     <input type="hidden" name="csrf" value="<?= Admin::csrfToken() ?>">
                     <input type="hidden" name="do" value="export_keys">
+                    <input type="hidden" name="lang" value="<?= Admin::e(SmsApi\Installer::detectLanguage()) ?>" data-smsapi-lang-input>
+                    <input type="hidden" name="i18n_labels" value="" data-smsapi-labels-input="adminExportLabels">
+                    <?= SmsApi\Translate::keySummaryLabelsHtml('adminExportLabels') ?>
 
                     <label for="ek_current_password">Palavra-passe atual do administrador</label>
                     <input type="password" id="ek_current_password" name="current_password" required autocomplete="current-password"
@@ -1194,10 +1198,19 @@ function reveal() {
 }
 </script>
 <script>
-function downloadAdminKeySummary() {
+function currentAdminKeySummaryTxt() {
+    if (window.SmsApiSummary && typeof window.SmsApiSummary.build === 'function') {
+        const built = window.SmsApiSummary.build('adminKeySummary');
+        if (built) return built;
+    }
     const el = document.getElementById('adminKeySummaryRaw');
-    if (!el) return;
-    const blob = new Blob([el.value], { type: 'text/plain;charset=utf-8' });
+    return el ? el.value : '';
+}
+
+function downloadAdminKeySummary() {
+    const text = currentAdminKeySummaryTxt();
+    if (!text) return;
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -1209,18 +1222,22 @@ function downloadAdminKeySummary() {
 }
 
 function copyAdminKeySummary() {
+    const text = currentAdminKeySummaryTxt();
     const el = document.getElementById('adminKeySummaryRaw');
     const btn = document.getElementById('copyAdminKeysBtn');
-    if (!el) return;
+    if (!text) return;
     const done = () => {
         if (!btn) return;
         const orig = btn.textContent;
-        btn.textContent = 'Resumo copiado!';
+        btn.textContent = (window.SmsApiSummary && typeof window.SmsApiSummary.copiedLabel === 'function')
+            ? window.SmsApiSummary.copiedLabel('adminKeySummary')
+            : 'Resumo copiado!';
         setTimeout(() => { btn.textContent = orig; }, 2200);
     };
     if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(el.value).then(done);
-    } else {
+        navigator.clipboard.writeText(text).then(done);
+    } else if (el) {
+        el.value = text;
         el.hidden = false;
         el.select();
         document.execCommand('copy');

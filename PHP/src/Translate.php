@@ -56,4 +56,77 @@ final class Translate
             htmlspecialchars($configured, ENT_QUOTES, 'UTF-8')
         );
     }
+
+    /**
+     * Renderiza apenas os rótulos estáticos do resumo .txt num contentor
+     * invisível (mas presente no layout/viewport, sem display:none) para que o
+     * Google Translate os traduza em qualquer dos ~249 idiomas disponíveis,
+     * sem nunca incluir chaves ou URLs.
+     */
+    public static function keySummaryLabelsHtml(string $containerId): string
+    {
+        $pt = Installer::keySummaryDictionaries()['pt'];
+        $esc = static fn (string $s): string => htmlspecialchars($s, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+
+        $spans = [];
+        foreach ($pt as $key => $text) {
+            $safeKey = $esc($key);
+            if ($key === 'warn_2') {
+                $html = 'Sem a chave <span class="notranslate" translate="no">&quot;db_key&quot;</span> acima NÃO é possível desencriptar os dados sensíveis da base de dados nem restaurar backups (<span class="notranslate" translate="no">.smsbak</span>).';
+            } elseif ($key === 'warn_3') {
+                $html = 'Apague o ficheiro <span class="notranslate" translate="no">install.php</span> do servidor imediatamente.';
+            } elseif ($key === 'hkdf_suffix') {
+                $html = '(subchaves <span class="notranslate" translate="no">HKDF-SHA256</span>)';
+            } else {
+                $html = $esc($text);
+            }
+            $spans[] = sprintf('<span data-k="%s">%s</span>', $safeKey, $html);
+        }
+
+        return sprintf(
+            '<div id="%s" class="smsapi-summary-i18n" aria-hidden="true">%s</div>',
+            $esc($containerId),
+            implode(' ', $spans)
+        );
+    }
+
+    /**
+     * Renderiza o objeto JSON notranslate com os valores técnicos intocáveis
+     * + o contentor invisível de rótulos traduzíveis para o resumo .txt.
+     */
+    public static function keySummaryPayload(
+        array $config,
+        ?string $gatewayBaseUrl = null,
+        string $idPrefix = 'installSummary'
+    ): string {
+        return self::keySummaryPayloadFromData(
+            Installer::keySummaryData($config, $gatewayBaseUrl),
+            $idPrefix
+        );
+    }
+
+    /**
+     * Variante que recebe diretamente o array devolvido por Installer::keySummaryData().
+     *
+     * @param array<string, mixed> $data
+     */
+    public static function keySummaryPayloadFromData(array $data, string $idPrefix = 'adminKeySummary'): string
+    {
+        if ($data === []) {
+            return '';
+        }
+
+        $esc = static fn (string $s): string => htmlspecialchars($s, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $json = json_encode(
+            $data,
+            JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
+        );
+
+        return sprintf(
+            '<script type="application/json" id="%sData" class="notranslate" translate="no">%s</script>%s',
+            $esc($idPrefix),
+            $json !== false ? $json : '{}',
+            self::keySummaryLabelsHtml($idPrefix . 'Labels')
+        );
+    }
 }
