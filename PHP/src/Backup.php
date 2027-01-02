@@ -97,7 +97,7 @@ final class Backup
         $structure = [
             'format' => self::FORMAT_NAME,
             'format_version' => self::FORMAT_VERSION,
-            'gateway_version' => defined('SMSAPI_VERSION') ? SMSAPI_VERSION : '1.0.0',
+            'gateway_version' => defined('SMSAPI_VERSION') ? SMSAPI_VERSION : '0.1',
             'exported_at' => gmdate('c'),
             'source_driver' => $db->driver,
             'key_fingerprint' => $crypto->fingerprint(),

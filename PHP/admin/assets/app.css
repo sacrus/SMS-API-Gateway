@@ -545,3 +545,147 @@ body, html {
     user-select: none;
     z-index: -1;
 }
+
+/* ============================================================
+   Verificação de Atualizações (Banner, Release Notes & Modal)
+   ============================================================ */
+.update-banner {
+    background: linear-gradient(135deg, rgba(20, 184, 166, .13) 0%, rgba(23, 34, 49, .96) 65%);
+    border: 1px solid rgba(20, 184, 166, .48);
+    border-left: 4px solid var(--brand);
+    border-radius: var(--radius);
+    padding: 18px 20px;
+    margin-bottom: 20px;
+}
+
+.update-banner-title {
+    margin: 8px 0 0;
+    font-size: 18px;
+}
+
+.update-banner-title .badge {
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--muted);
+    margin-left: 8px;
+}
+
+.update-banner-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 14px;
+}
+
+.update-dismiss-form {
+    margin-left: auto;
+}
+
+.release-notes-panel {
+    margin-top: 16px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 14px 16px;
+    max-height: 380px;
+    overflow-y: auto;
+}
+
+.release-notes-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding-bottom: 10px;
+    margin-bottom: 10px;
+    border-bottom: 1px solid var(--line);
+    font-size: 13px;
+}
+
+.release-notes-body {
+    font-size: 13.5px;
+    line-height: 1.6;
+    color: var(--text);
+}
+
+.release-notes-body .rn-heading {
+    margin: 12px 0 6px;
+    font-size: 14.5px;
+    color: var(--brand);
+}
+
+.release-notes-body .rn-heading:first-child {
+    margin-top: 0;
+}
+
+.release-notes-body .rn-p {
+    margin: 0 0 8px;
+}
+
+.release-notes-body .rn-list {
+    margin: 0 0 10px;
+    padding-left: 20px;
+}
+
+.release-notes-body .rn-list li {
+    margin: 4px 0;
+}
+
+.release-notes-body .rn-pre {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 10px 12px;
+    overflow-x: auto;
+    margin: 8px 0 10px;
+}
+
+.release-notes-body .rn-hr {
+    margin: 12px 0;
+}
+
+.release-notes-body code {
+    background: var(--panel);
+    padding: 1px 5px;
+    border-radius: 4px;
+}
+
+.release-notes-body .rn-pre code {
+    background: transparent;
+    padding: 0;
+}
+
+.modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(6, 12, 18, .76);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    z-index: 9999;
+}
+
+.modal-backdrop[hidden] {
+    display: none !important;
+}
+
+.modal-card {
+    width: 100%;
+    max-width: 480px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 22px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, .65);
+}
+
+.modal-actions {
+    display: flex;
+    gap: 10px;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+}
+

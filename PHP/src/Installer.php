@@ -416,6 +416,10 @@ final class Installer
                 'log_retention' => 604800,
                 'cron_url' => rtrim($baseUrl, '/') . '/cron/maintain.php',
 
+                // Verificação automática de novas releases no GitHub oficial.
+                'update_checks_enabled' => true,
+                'update_dismissed_version' => '',
+
                 // Email. Vazio por omissão: o gateway funciona sem email, e a
                 // recuperação de palavra-passe fica só por SMS até alguém
                 // preencher isto nas Definições.

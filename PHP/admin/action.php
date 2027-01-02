@@ -14,6 +14,7 @@ use SmsApi\Crypto;
 use SmsApi\Installer;
 use SmsApi\MailException;
 use SmsApi\SecurityCheck;
+use SmsApi\UpdateCheck;
 
 Admin::start();
 Admin::requireLogin();
@@ -342,6 +343,58 @@ try {
             Admin::flash($r['mensagem'], $r['tipo'] === 'error' ? 'error' : 'ok');
             Admin::redirect('index.php?tab=painel');
 
+        // ---------------------------------------- verificacao de atualizacoes
+        case 'update_dismiss':
+            $versionToDismiss = trim((string) ($_POST['version'] ?? ''));
+            if ($versionToDismiss === '') {
+                $versionToDismiss = (string) (UpdateCheck::status(false)['latest_version'] ?? '');
+            }
+            if ($versionToDismiss !== '') {
+                $settings = App::config()['settings'];
+                $settings['update_dismissed_version'] = $versionToDismiss;
+                writeConfigWithSettings($settings);
+                Admin::flash('Aviso ocultado para a versão ' . $versionToDismiss . '. Voltará a ser informado quando existir uma nova versão.');
+            }
+            Admin::redirect('index.php?tab=painel');
+
+        case 'update_check_now':
+            $settings = App::config()['settings'];
+            if (!empty($settings['update_dismissed_version'])) {
+                $settings['update_dismissed_version'] = '';
+                writeConfigWithSettings($settings);
+            }
+            $check = UpdateCheck::checkNow();
+            if (!$check['ok']) {
+                Admin::flash('Não foi possível verificar atualizações no GitHub: ' . ($check['error'] ?? 'erro de rede.'), 'error');
+            } elseif ($check['update_available'] && $check['latest_version'] !== null) {
+                Admin::flash('Nova atualização disponível: versão ' . $check['latest_version'] . ' (instalada: ' . $check['current_version'] . ').');
+            } else {
+                Admin::flash('O gateway está na versão mais recente (' . $check['current_version'] . ').');
+            }
+            $returnTab = ($_POST['return_tab'] ?? '') === 'painel' ? 'index.php?tab=painel' : 'index.php?tab=definicoes#atualizacoes';
+            Admin::redirect($returnTab);
+
+        case 'update_toggle':
+            $enableUpdates = ((string) ($_POST['enabled'] ?? '1')) === '1';
+            $settings = App::config()['settings'];
+
+            if (!$enableUpdates) {
+                if (((string) ($_POST['confirm_disable'] ?? '')) !== '1') {
+                    Admin::flash('Confirme que compreende os riscos de segurança antes de desativar as verificações de atualizações.', 'error');
+                    Admin::redirect('index.php?tab=definicoes#atualizacoes');
+                }
+                $settings['update_checks_enabled'] = false;
+                writeConfigWithSettings($settings);
+                Admin::flash('Verificação automática de atualizações desativada. Recomendamos mantê-la ativa para receber avisos de correções de bugs e vulnerabilidades.', 'error');
+            } else {
+                $settings['update_checks_enabled'] = true;
+                $settings['update_dismissed_version'] = '';
+                writeConfigWithSettings($settings);
+                UpdateCheck::checkNow();
+                Admin::flash('Verificação automática de atualizações ativada.');
+            }
+            Admin::redirect('index.php?tab=definicoes#atualizacoes');
+
         default:
             Admin::flash('Ação desconhecida.', 'error');
             Admin::redirect('index.php');
@@ -363,7 +416,7 @@ function refererTab(string $do): string
     if (str_starts_with($do, 'mail_') || $do === 'test_mail') {
         return 'index.php?tab=email';
     }
-    if (in_array($do, ['export_keys', 'backup_export', 'backup_restore', 'settings', 'rotate_key', 'dismiss_db_key_notice'], true)) {
+    if (in_array($do, ['export_keys', 'backup_export', 'backup_restore', 'settings', 'rotate_key', 'dismiss_db_key_notice', 'update_check_now', 'update_toggle'], true)) {
         return 'index.php?tab=definicoes';
     }
     if (str_ends_with($do, '_user')) {

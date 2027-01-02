@@ -9,6 +9,7 @@ use SmsApi\Admin\Admin;
 use SmsApi\App;
 use SmsApi\Crypto;
 use SmsApi\SecurityCheck;
+use SmsApi\UpdateCheck;
 
 Admin::start();
 Admin::requireLogin();
@@ -38,6 +39,21 @@ try {
 // sessão não há como saber se quem está a ver o painel é administrador.
 SecurityCheck::start();
 
+if (isset($_GET['update_probe'])) {
+    $probeStatus = UpdateCheck::status(true);
+    header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode([
+        'ok' => $probeStatus['ok'],
+        'enabled' => $probeStatus['enabled'],
+        'current_version' => $probeStatus['current_version'],
+        'latest_version' => $probeStatus['latest_version'],
+        'update_available' => $probeStatus['update_available'],
+        'show_banner' => $probeStatus['show_banner'],
+    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    return;
+}
+
 $flash = Admin::takeFlash();
 $tab = (string) ($_GET['tab'] ?? 'painel');
 $allowedTabs = ['painel', 'fila', 'dispositivos', 'chaves', 'utilizadores', 'email', 'definicoes'];
@@ -46,6 +62,7 @@ if (!in_array($tab, $allowedTabs, true)) {
 }
 
 $stats = $queue->stats();
+$updateStatus = ($tab === 'painel' || $tab === 'definicoes') ? UpdateCheck::status(false) : null;
 $devices = array_map(
     static fn (array $row): array => App::decryptDevice($row),
     $db->all('SELECT * FROM devices ORDER BY last_seen_at IS NULL, last_seen_at DESC, id DESC')
@@ -249,6 +266,55 @@ $apiBaseUrl = rtrim((string) (App::config()['public_base_url'] ?? ''), '/') . '/
 
     <!-- ============================================================ PAINEL -->
     <?php if ($tab === 'painel'): ?>
+        <?php if ($updateStatus !== null && $updateStatus['show_banner'] && $updateStatus['latest_version'] !== null): ?>
+            <section class="update-banner" id="updateBanner">
+                <div class="update-banner-head">
+                    <div>
+                        <span class="pill pending">Nova atualização disponível</span>
+                        <h2 class="update-banner-title">
+                            Versão <span class="notranslate" translate="no"><?= Admin::e((string) $updateStatus['latest_version']) ?></span> disponível
+                            <span class="badge">versão atual: <span class="notranslate" translate="no"><?= Admin::e((string) $updateStatus['current_version']) ?></span></span>
+                        </h2>
+                        <p class="muted" style="margin:4px 0 0">
+                            Foi publicada uma nova release oficial do SMSAPI Gateway. Atualize através do GitHub ou do site oficial do projeto para receber as últimas melhorias e correções de segurança.
+                        </p>
+                    </div>
+                </div>
+
+                <div class="update-banner-actions">
+                    <a class="btn primary small" href="<?= Admin::e((string) $updateStatus['release_url']) ?>" target="_blank" rel="noopener noreferrer">
+                        Abrir Release no GitHub
+                    </a>
+                    <a class="btn small" href="<?= Admin::e((string) $updateStatus['official_url']) ?>" target="_blank" rel="noopener noreferrer">
+                        Site Oficial (smsgateway.lplogic.net)
+                    </a>
+                    <button type="button" class="small" onclick="toggleReleaseNotes('painelReleaseNotes', this)" aria-expanded="false">
+                        Ver Release Notes
+                    </button>
+
+                    <form method="post" action="action.php" class="inline update-dismiss-form">
+                        <input type="hidden" name="csrf" value="<?= Admin::csrfToken() ?>">
+                        <input type="hidden" name="do" value="update_dismiss">
+                        <input type="hidden" name="version" value="<?= Admin::e((string) $updateStatus['latest_version']) ?>">
+                        <button type="submit" class="link" title="Oculta este aviso até que seja lançada uma versão diferente.">
+                            Não informar novamente
+                        </button>
+                    </form>
+                </div>
+
+                <div id="painelReleaseNotes" class="release-notes-panel" hidden>
+                    <div class="release-notes-meta">
+                        <strong>Release Notes · versão <span class="notranslate" translate="no"><?= Admin::e((string) $updateStatus['latest_version']) ?></span></strong>
+                        <?php if (!empty($updateStatus['published_at'])): ?>
+                            <span class="muted">Publicada em <?= Admin::e(substr((string) $updateStatus['published_at'], 0, 10)) ?></span>
+                        <?php endif; ?>
+                    </div>
+                    <div class="release-notes-body">
+                        <?= $updateStatus['notes_html'] ?>
+                    </div>
+                </div>
+            </section>
+        <?php endif; ?>
 
         <section class="stats">
             <div class="stat"><span class="label">Na fila</span><span class="value"><?= $stats['pending'] ?></span><span class="sub"><?= (int) $stats['parts_pending'] ?> SMS por enviar</span></div>
@@ -1124,6 +1190,140 @@ $apiBaseUrl = rtrim((string) (App::config()['public_base_url'] ?? ''), '/') . '/
                 </form>
             </section>
         </div>
+
+        <?php
+        $updEnabled = $updateStatus['enabled'] ?? true;
+        $updLatest = $updateStatus['latest_version'] ?? null;
+        $updAvail = !empty($updateStatus['update_available']) && $updLatest !== null;
+        $updCheckedAt = $updateStatus['checked_at'] ?? null;
+        ?>
+        <section class="card" id="atualizacoes">
+            <h2>Atualizações do Gateway</h2>
+            <p class="muted">
+                Verifica periodicamente na página oficial de releases do GitHub (<a href="<?= Admin::e(UpdateCheck::GITHUB_URL) ?>" target="_blank" rel="noopener noreferrer" class="notranslate" translate="no">sacrus/SMS-API-Gateway</a>) se existe uma versão mais recente do que a instalada.
+            </p>
+
+            <table>
+                <tbody>
+                <tr>
+                    <td>Versão instalada</td>
+                    <td><code class="notranslate" translate="no"><?= Admin::e(SMSAPI_VERSION) ?></code></td>
+                </tr>
+                <tr>
+                    <td>Verificação automática</td>
+                    <td>
+                        <?php if ($updEnabled): ?>
+                            <span class="pill sent">Ativa</span>
+                        <?php else: ?>
+                            <span class="pill failed">Desativada</span>
+                        <?php endif; ?>
+                    </td>
+                </tr>
+                <tr>
+                    <td>Estado da release oficial</td>
+                    <td>
+                        <?php if ($updAvail): ?>
+                            <span class="pill pending">Nova versão <span class="notranslate" translate="no"><?= Admin::e((string) $updLatest) ?></span> disponível</span>
+                            <?php if (!empty($updateStatus['dismissed'])): ?>
+                                <span class="muted">(aviso dispensado no painel inicial para esta versão)</span>
+                            <?php endif; ?>
+                        <?php elseif (!empty($updateStatus['ok']) && $updLatest !== null): ?>
+                            <span class="pill sent">Atualizado</span>
+                            <span class="muted">(release atual no GitHub: <code class="notranslate" translate="no"><?= Admin::e((string) $updLatest) ?></code>)</span>
+                        <?php elseif (!empty($updateStatus['error'])): ?>
+                            <span class="pill failed">Falha na última consulta</span>
+                            <span class="muted"><?= Admin::e((string) $updateStatus['error']) ?></span>
+                        <?php else: ?>
+                            <span class="muted"><?= $updEnabled ? 'Ainda não verificado' : 'Verificação automática desligada' ?></span>
+                        <?php endif; ?>
+                    </td>
+                </tr>
+                <tr>
+                    <td>Última verificação</td>
+                    <td class="muted"><?= $updCheckedAt !== null ? Admin::e(date('Y-m-d H:i:s', (int) $updCheckedAt)) : '—' ?></td>
+                </tr>
+                <tr>
+                    <td>Canais oficiais</td>
+                    <td>
+                        <a href="<?= Admin::e((string) ($updateStatus['release_url'] ?? UpdateCheck::GITHUB_RELEASES_URL)) ?>" target="_blank" rel="noopener noreferrer">GitHub Releases</a>
+                        ·
+                        <a href="<?= Admin::e(UpdateCheck::OFFICIAL_SITE_URL) ?>" target="_blank" rel="noopener noreferrer" class="notranslate" translate="no">smsgateway.lplogic.net</a>
+                    </td>
+                </tr>
+                </tbody>
+            </table>
+
+            <?php if (!$updEnabled): ?>
+                <div class="alert warn" style="margin-top:16px">
+                    <strong>As verificações de atualizações estão desativadas.</strong>
+                    As atualizações são essenciais para corrigir bugs e vulnerabilidades de segurança — manter o serviço desatualizado pode deixá-lo exposto.
+                </div>
+            <?php endif; ?>
+
+            <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:16px;align-items:center">
+                <form method="post" action="action.php" class="inline">
+                    <input type="hidden" name="csrf" value="<?= Admin::csrfToken() ?>">
+                    <input type="hidden" name="do" value="update_check_now">
+                    <button type="submit" class="primary">Verificar atualizações agora</button>
+                </form>
+
+                <?php if ($updAvail): ?>
+                    <a class="btn" href="<?= Admin::e((string) $updateStatus['release_url']) ?>" target="_blank" rel="noopener noreferrer">Abrir no GitHub</a>
+                    <a class="btn" href="<?= Admin::e(UpdateCheck::OFFICIAL_SITE_URL) ?>" target="_blank" rel="noopener noreferrer">Abrir site oficial</a>
+                    <button type="button" onclick="toggleReleaseNotes('defReleaseNotes', this)" aria-expanded="false">Ver Release Notes</button>
+                <?php endif; ?>
+
+                <?php if ($updEnabled): ?>
+                    <form method="post" action="action.php" id="disableUpdatesForm" class="inline" onsubmit="return handleDisableUpdatesSubmit(event)">
+                        <input type="hidden" name="csrf" value="<?= Admin::csrfToken() ?>">
+                        <input type="hidden" name="do" value="update_toggle">
+                        <input type="hidden" name="enabled" value="0">
+                        <input type="hidden" name="confirm_disable" id="confirmDisableInput" value="0">
+                        <button type="submit" class="danger">Desativar verificações de atualizações</button>
+                    </form>
+                <?php else: ?>
+                    <form method="post" action="action.php" class="inline">
+                        <input type="hidden" name="csrf" value="<?= Admin::csrfToken() ?>">
+                        <input type="hidden" name="do" value="update_toggle">
+                        <input type="hidden" name="enabled" value="1">
+                        <button type="submit">Reativar verificações automáticas</button>
+                    </form>
+                <?php endif; ?>
+            </div>
+
+            <?php if ($updAvail): ?>
+                <div id="defReleaseNotes" class="release-notes-panel" hidden>
+                    <div class="release-notes-meta">
+                        <strong>Release Notes · versão <span class="notranslate" translate="no"><?= Admin::e((string) $updLatest) ?></span></strong>
+                        <?php if (!empty($updateStatus['published_at'])): ?>
+                            <span class="muted">Publicada em <?= Admin::e(substr((string) $updateStatus['published_at'], 0, 10)) ?></span>
+                        <?php endif; ?>
+                    </div>
+                    <div class="release-notes-body">
+                        <?= $updateStatus['notes_html'] ?>
+                    </div>
+                </div>
+            <?php endif; ?>
+        </section>
+
+        <?php if ($updEnabled): ?>
+            <div id="disableUpdatesModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="disableUpdatesTitle">
+                <div class="modal-card">
+                    <h2 id="disableUpdatesTitle">Desativar verificações de atualizações?</h2>
+                    <div class="alert error" style="margin-top:12px">
+                        <strong>Aviso importante de segurança:</strong><br>
+                        As atualizações são importantes para corrigir <strong>bugs e vulnerabilidades</strong>. Ao desativar esta opção e não efetuar atualizações, o serviço pode ficar <strong>exposto</strong> a falhas de segurança entretanto corrigidas.
+                    </div>
+                    <p class="muted" style="margin:0 0 16px">
+                        Confirma que compreende o risco e pretende desativar a verificação automática de novas versões?
+                    </p>
+                    <div class="modal-actions">
+                        <button type="button" class="primary" onclick="closeDisableUpdatesModal()">Cancelar e manter ativas</button>
+                        <button type="button" class="danger" onclick="confirmDisableUpdates()">Sim, desativar verificações</button>
+                    </div>
+                </div>
+            </div>
+        <?php endif; ?>
     <?php endif; ?>
 </main>
 
@@ -1198,6 +1398,81 @@ function reveal() {
 }
 </script>
 <script>
+function toggleReleaseNotes(panelId, btn) {
+    const panel = document.getElementById(panelId);
+    if (!panel) return;
+    const willOpen = panel.hasAttribute('hidden');
+    if (willOpen) {
+        panel.removeAttribute('hidden');
+        if (btn) {
+            btn.setAttribute('aria-expanded', 'true');
+            if (!btn.dataset.origLabel) btn.dataset.origLabel = btn.textContent;
+            btn.textContent = 'Ocultar Release Notes';
+        }
+    } else {
+        panel.setAttribute('hidden', '');
+        if (btn) {
+            btn.setAttribute('aria-expanded', 'false');
+            if (btn.dataset.origLabel) btn.textContent = btn.dataset.origLabel;
+        }
+    }
+}
+
+function handleDisableUpdatesSubmit(ev) {
+    const confirmInput = document.getElementById('confirmDisableInput');
+    if (confirmInput && confirmInput.value === '1') {
+        return true;
+    }
+    const modal = document.getElementById('disableUpdatesModal');
+    if (modal) {
+        if (ev) ev.preventDefault();
+        modal.removeAttribute('hidden');
+        return false;
+    }
+    const ok = window.confirm(
+        'Atenção: As atualizações são importantes para corrigir bugs e vulnerabilidades. ' +
+        'Ao não fazer atualizações, o serviço pode ficar exposto.\n\n' +
+        'Deseja mesmo desativar as verificações de atualizações?'
+    );
+    if (ok && confirmInput) {
+        confirmInput.value = '1';
+    }
+    return ok;
+}
+
+function closeDisableUpdatesModal() {
+    const modal = document.getElementById('disableUpdatesModal');
+    if (modal) modal.setAttribute('hidden', '');
+}
+
+function confirmDisableUpdates() {
+    const confirmInput = document.getElementById('confirmDisableInput');
+    const form = document.getElementById('disableUpdatesForm');
+    if (confirmInput && form) {
+        confirmInput.value = '1';
+        form.submit();
+    }
+}
+
+document.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape') {
+        closeDisableUpdatesModal();
+    }
+});
+
+<?php if ($updateStatus !== null && !empty($updateStatus['needs_probe'])): ?>
+(function () {
+    fetch('index.php?update_probe=1', { credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (info) {
+            if (info && info.show_banner && !document.getElementById('updateBanner') && <?= $tab === 'painel' ? 'true' : 'false' ?>) {
+                window.location.reload();
+            }
+        })
+        .catch(function () { /* falha de rede silenciosa */ });
+})();
+<?php endif; ?>
+
 function currentAdminKeySummaryTxt() {
     if (window.SmsApiSummary && typeof window.SmsApiSummary.build === 'function') {
         const built = window.SmsApiSummary.build('adminKeySummary');

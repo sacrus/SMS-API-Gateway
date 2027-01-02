@@ -82,7 +82,7 @@ spl_autoload_register(static function (string $class): void {
 });
 
 define('SMSAPI_ROOT', dirname(__DIR__));
-define('SMSAPI_VERSION', '1.0.0');
+define('SMSAPI_VERSION', '0.1');
 
 mb_internal_encoding('UTF-8');
 
