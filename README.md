@@ -1,5 +1,7 @@
 # SMSAPI Gateway
 
+Project Website & Documentation: https://smsgateway.lplogic.net
+
 SMSAPI Gateway is a self-hosted system that lets a website send SMS messages through an Android phone.
 
 The website submits messages to a PHP API queue. The Android app periodically polls the server, sends the queued messages through the phone’s SIM card, and reports delivery status. An admin panel manages the queue, devices, API keys, users, and delivery history.
